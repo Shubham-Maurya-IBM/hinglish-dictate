@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Hinglish dictation daemon — v6
+Hinglish dictation daemon — v7
 
 Speed    : ~300 ms inference (transformers fp16 + SDPA, Apex model on GPU)
 Model    : Oriserve/Whisper-Hindi2Hinglish-Apex (1.5 GB fp16 on GPU)
-Cleanup  : S1-mini GGUF → punctuation, tone, filler removal (rule-based fallback)
+Cleanup  : Qwen2.5-1.5B-Instruct (GPU, Hinglish-aware) → S1-mini fallback → rule-based
+Paragraphs: silence gaps ≥ 1.5s in Whisper timestamps → automatic \\n\\n breaks
 Privacy  : 100% local. Audio in RAM-backed /tmp/opencode, deleted before inference.
 Paste    : wl-copy to clipboard + Ctrl+Shift+V to paste in active window.
 
@@ -382,9 +383,61 @@ def stop_and_transcribe():
         OVERLAP_S    = 1
         OVERLAP_SAMP = OVERLAP_S * SAMPLE_RATE
 
+        # Silence gap → paragraph break detection.
+        # With return_timestamps="word", model_.generate() returns token IDs that
+        # include special timestamp tokens (e.g. <|0.00|>). We decode with
+        # skip_special_tokens=False, extract (text, end_time) pairs, then insert
+        # \n\n wherever consecutive words have a gap ≥ PARA_SILENCE_S.
+        PARA_SILENCE_S = 1.5   # seconds of silence → new paragraph
+
+        def _decode_with_paragraphs(out_ids, chunk_offset_s: float = 0.0) -> tuple:
+            """Return (text_with_paragraphs, last_end_time).
+
+            Parses timestamp tokens from Whisper output to find silence gaps.
+            Falls back to plain text if no timestamps are found.
+            """
+            import re as _re
+            tokens = proc_.batch_decode(out_ids, skip_special_tokens=False)[0]
+            # Extract (<|T.TT|> word) pairs — Whisper emits end-timestamps
+            ts_pattern = _re.compile(r'<\|(\d+\.\d+)\|>(.*?)(?=<\||\Z)', _re.DOTALL)
+            matches = ts_pattern.findall(tokens)
+
+            if not matches:
+                # No timestamps — just strip specials and return plain text
+                plain = proc_.batch_decode(out_ids, skip_special_tokens=True)[0].strip()
+                return plain, None
+
+            segments = []          # list of (end_time_abs, word_text)
+            for ts_str, word in matches:
+                t_abs = float(ts_str) + chunk_offset_s
+                word  = word.strip()
+                if word:
+                    segments.append((t_abs, word))
+
+            if not segments:
+                plain = proc_.batch_decode(out_ids, skip_special_tokens=True)[0].strip()
+                return plain, None
+
+            # Build paragraph-broken text
+            parts_p  = []
+            cur_words = []
+            prev_end  = None
+            for end_t, word in segments:
+                if prev_end is not None and (end_t - prev_end) >= PARA_SILENCE_S:
+                    if cur_words:
+                        parts_p.append(" ".join(cur_words))
+                    cur_words = []
+                cur_words.append(word)
+                prev_end = end_t
+            if cur_words:
+                parts_p.append(" ".join(cur_words))
+
+            last_t = segments[-1][0]
+            return "\n\n".join(p for p in parts_p if p), last_t
+
         t0 = time.perf_counter()
         if len(audio) <= CHUNK_SAMP + OVERLAP_SAMP:
-            # Short clip — single inference
+            # Short clip — single inference with timestamps
             feats = proc_(audio, sampling_rate=SAMPLE_RATE,
                           return_tensors="pt").input_features.to("cuda", torch.float16)
             with torch.no_grad():
@@ -394,14 +447,17 @@ def stop_and_transcribe():
                     suppress_tokens=_suppress,
                     begin_suppress_tokens=_begin_suppress,
                     prompt_ids=_prompt_ids,
+                    return_timestamps=True,
                 )
-            raw = proc_.batch_decode(out, skip_special_tokens=True)[0].strip()
+            raw, _ = _decode_with_paragraphs(out)
         else:
-            # Long clip — chunk and concatenate
+            # Long clip — chunk, detect paragraph breaks across chunks
             parts = []
             pos   = 0
+            chunk_idx = 0
             while pos < len(audio):
-                chunk = audio[pos : pos + CHUNK_SAMP]
+                chunk        = audio[pos : pos + CHUNK_SAMP]
+                chunk_offset = pos / SAMPLE_RATE   # absolute seconds offset
                 feats = proc_(chunk, sampling_rate=SAMPLE_RATE,
                               return_tensors="pt").input_features.to("cuda", torch.float16)
                 with torch.no_grad():
@@ -411,10 +467,21 @@ def stop_and_transcribe():
                         suppress_tokens=_suppress,
                         begin_suppress_tokens=_begin_suppress,
                         prompt_ids=_prompt_ids,
+                        return_timestamps=True,
                     )
-                parts.append(proc_.batch_decode(out, skip_special_tokens=True)[0].strip())
+                chunk_text, _ = _decode_with_paragraphs(out, chunk_offset)
+                if chunk_text:
+                    parts.append(chunk_text)
                 pos += CHUNK_SAMP - OVERLAP_SAMP
+                chunk_idx += 1
+
+            # Join chunks: within-chunk paragraph breaks preserved;
+            # between chunks join with space (overlap handles boundary words)
             raw = " ".join(p for p in parts if p)
+            # Normalise any triple+ newlines that could appear at chunk seams
+            import re as _re2
+            raw = _re2.sub(r'\n{3,}', '\n\n', raw)
+
         t_infer = time.perf_counter()
         log.info(f"Raw ({t_infer-t0:.2f}s): {raw!r}")
 

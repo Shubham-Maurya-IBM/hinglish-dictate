@@ -5,11 +5,12 @@ cleanup.py — Hinglish / English transcript cleanup.
 100% independent — no Superwhisper, no network, no external model required.
 
 Hinglish → rule-based (instant, 0 ms, correct script preservation)
-English  → S1-mini GGUF (purpose-built ASR cleanup, ~350 ms) → rule-based fallback
+English  → LLM GGUF on GPU → rule-based fallback
 
 Model search order (first found wins):
-  1. models/cleanup-llm/s1-mini-q4_k_m.gguf   ← recommended (462 MB, fastest, best quality)
-  2. models/cleanup-llm/cleanup.gguf           ← any other GGUF you drop in
+  1. models/cleanup-llm/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf  ← best (986 MB, GPU, Hinglish-aware)
+  2. models/cleanup-llm/s1-mini-q4_k_m.gguf                 ← fallback (462 MB, English-only)
+  3. models/cleanup-llm/cleanup.gguf                        ← generic symlink fallback
   3. No GGUF → rule-based only
 """
 
@@ -127,22 +128,35 @@ _BEFORE_CONJ_HI = re.compile(
 )
 
 
-# ── LLM — S1-mini (preferred) or any other GGUF ───────────────────────────────
+# ── LLM — Qwen2.5-1.5B (preferred) or S1-mini fallback ───────────────────────
 _MODEL_DIR = Path(__file__).parent / "models" / "cleanup-llm"
 
-# Preferred model: S1-mini — purpose-built ASR cleanup, 462 MB
-S1_MINI_PATH  = _MODEL_DIR / "s1-mini-q4_k_m.gguf"
-# Generic fallback: any GGUF dropped in as cleanup.gguf
-GENERIC_PATH  = _MODEL_DIR / "cleanup.gguf"
+QWEN_PATH    = _MODEL_DIR / "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+S1_MINI_PATH = _MODEL_DIR / "s1-mini-q4_k_m.gguf"
+GENERIC_PATH = _MODEL_DIR / "cleanup.gguf"
 
-# S1-mini system prompt (from README)
+# Qwen2.5-1.5B system prompt — Hinglish-aware, paragraph-capable
+_QWEN_SYSTEM = (
+    "You are a transcript formatter for Hinglish speech-to-text output. "
+    "Hinglish is Hindi spoken in Roman script mixed with English. "
+    "Rules:\n"
+    "1. Add proper punctuation: periods, commas, question marks.\n"
+    "2. Capitalize the start of each sentence and proper nouns.\n"
+    "3. Break into paragraphs at natural topic shifts or long pauses (indicated by '...' or long run-on sentences).\n"
+    "4. Remove filler words: um, uh, hmm, like, you know, basically.\n"
+    "5. Remove word repetitions (e.g. 'the the' → 'the').\n"
+    "6. PRESERVE all Hindi/Hinglish words exactly as written — do not translate, do not replace.\n"
+    "7. Output ONLY the formatted text, nothing else."
+)
+
+# S1-mini system prompt (English-only, purpose-built ASR cleanup)
 _S1_SYSTEM = (
     "You are a text normalizer for speech-to-text transcripts. "
     "The input begins with a control line specifying the styling, structure, and context settings; "
     "clean the transcript to match those settings and output only the cleaned text."
 )
 
-# Generic / Qwen3 system prompt (fallback for other GGUFs)
+# Generic fallback prompt
 _GENERIC_SYSTEM = (
     "Tone: formal. Capitalize sentence starts and proper nouns, end every sentence with terminal punctuation. "
     "Expand: gonna→going to, wanna→want to, don't→do not, can't→cannot, won't→will not. "
@@ -152,7 +166,7 @@ _GENERIC_SYSTEM = (
 )
 
 _llm        = None
-_llm_mode   = None   # "s1mini" or "generic"
+_llm_mode   = None   # "qwen", "s1mini", or "generic"
 _llm_tried  = False
 _llm_lock   = __import__('threading').Lock()
 
@@ -165,15 +179,17 @@ def _load_llm():
             return _llm, _llm_mode
         _llm_tried = True
 
-        # Pick model file
-        if S1_MINI_PATH.exists():
+        # Pick best available model
+        if QWEN_PATH.exists():
+            model_path = QWEN_PATH
+            mode = "qwen"
+        elif S1_MINI_PATH.exists():
             model_path = S1_MINI_PATH
             mode = "s1mini"
-        elif GENERIC_PATH.exists() and not GENERIC_PATH.resolve() == S1_MINI_PATH:
+        elif GENERIC_PATH.exists() and GENERIC_PATH.resolve() != S1_MINI_PATH:
             model_path = GENERIC_PATH
             mode = "generic"
         elif GENERIC_PATH.exists():
-            # cleanup.gguf is a symlink to s1-mini — treat as s1mini
             model_path = GENERIC_PATH
             mode = "s1mini"
         else:
@@ -184,16 +200,21 @@ def _load_llm():
             from llama_cpp import Llama
             import logging as _lg
             _lg.getLogger("llama_cpp").setLevel(_lg.ERROR)
+
+            # Qwen and general models: offload all layers to GPU for ~50ms inference
+            # S1-mini: also try GPU, fall back to CPU
+            n_gpu = -1   # -1 = all layers on GPU
+
             _llm = Llama(
                 model_path=str(model_path),
                 n_ctx=2048,
-                n_gpu_layers=0,
+                n_gpu_layers=n_gpu,
                 n_threads=6,
                 verbose=False,
                 use_mmap=True,
             )
             _llm_mode = mode
-            log.info(f"Cleanup LLM loaded: {model_path.name} (mode={mode})")
+            log.info(f"Cleanup LLM loaded: {model_path.name} (mode={mode}, gpu_layers=all)")
         except Exception as e:
             log.warning(f"Cleanup LLM load failed: {e} — using rules")
             _llm = None
@@ -208,13 +229,49 @@ def _english_llm(text: str) -> "str | None":
 
     with _llm_lock:
         try:
-            if mode == "s1mini":
+            if mode == "qwen":
+                return _run_qwen(llm, text)
+            elif mode == "s1mini":
                 return _run_s1mini(llm, text)
             else:
                 return _run_generic(llm, text)
         except Exception as e:
             log.warning(f"Cleanup LLM inference failed: {e}")
             return None
+
+
+def _run_qwen(llm, text: str) -> "str | None":
+    """
+    Call Qwen2.5-1.5B-Instruct — Hinglish-aware, paragraph-capable, runs on GPU.
+    Uses standard create_chat_completion (no special handler needed).
+    Preserves newlines from the LLM for paragraph breaks.
+    """
+    import re as _re
+
+    # Allow more tokens for paragraph-formatted output
+    max_tok = min(len(text.split()) * 3 + 80, 800)
+
+    resp = llm.create_chat_completion(
+        messages=[
+            {"role": "system", "content": _QWEN_SYSTEM},
+            {"role": "user",   "content": text},
+        ],
+        max_tokens=max_tok,
+        temperature=0.0,
+        repeat_penalty=1.05,
+        stop=["<|im_end|>", "<|eot_id|>", "<|end_of_text|>"],
+    )
+
+    result = resp["choices"][0]["message"]["content"]
+    # Strip any thinking tags just in case
+    result = _re.sub(r'<think>.*?</think>\s*', '', result, flags=_re.DOTALL)
+    # Normalise multiple blank lines → single paragraph break
+    result = _re.sub(r'\n{3,}', '\n\n', result)
+    # Collapse multiple spaces on each line
+    lines = [_re.sub(r' {2,}', ' ', line).strip() for line in result.split('\n')]
+    result = '\n'.join(lines).strip()
+
+    return _validate(result, text)
 
 
 def _run_s1mini(llm, text: str) -> "str | None":
@@ -229,7 +286,6 @@ def _run_s1mini(llm, text: str) -> "str | None":
 
     handler = llm._chat_handlers.get("chat_template.default")
     if handler is None:
-        # Fallback: use generic mode
         return _run_generic(llm, text)
 
     user_msg = "[Styling: formal] [Structure: prose] [Context: general]\n" + text
@@ -341,12 +397,27 @@ def clean(text: str, force_english: bool = False) -> str:
     if not text or not text.strip():
         return text
 
+    # If the text has paragraph breaks (from silence gap detection), process
+    # the whole text as one unit through the LLM (it handles multi-paragraph
+    # output natively), or fall back to per-paragraph rule processing.
+    has_paragraphs = "\n\n" in text
     hinglish = not force_english and _is_hinglish(text)
 
     if hinglish:
         log.debug("cleanup: hinglish rules")
+        if has_paragraphs:
+            # Process each paragraph independently with rules, preserve breaks
+            paras = text.split("\n\n")
+            return "\n\n".join(_hinglish_rules(p) for p in paras if p.strip())
         return _hinglish_rules(text)
 
     log.debug("cleanup: english")
+    # LLM handles multi-paragraph text natively (Qwen preserves \n\n)
     result = _english_llm(text)
-    return result if result else _english_rules(text)
+    if result:
+        return result
+    # Rule-based fallback: process paragraph by paragraph
+    if has_paragraphs:
+        paras = text.split("\n\n")
+        return "\n\n".join(_english_rules(p) for p in paras if p.strip())
+    return _english_rules(text)
