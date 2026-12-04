@@ -350,8 +350,10 @@ def _run_qwen(llm, text: str) -> "str | None":
     # not a question or instruction directed at it.
     user_msg = f"<transcript>\n{text}\n</transcript>"
 
-    # Allow more tokens for paragraph-formatted output
-    max_tok = min(len(text.split()) * 3 + 128, 1200)
+    # Cap output tokens tightly — cleanup should never be longer than input.
+    # Input words * 1.5 gives room for punctuation/expansion without runaway output.
+    # Hard cap at 500 tokens keeps inference under ~5s even for long sentences.
+    max_tok = min(int(len(text.split()) * 1.5) + 60, 500)
 
     resp = llm.create_chat_completion(
         messages=[
