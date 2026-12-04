@@ -81,10 +81,10 @@ min_duration = 0.5
 [model]
 # Free the Apex model from VRAM when you are not dictating, like Superwhisper's
 # autoUnloadModels. It is reloaded automatically on the next PTT press, while
-# you are still speaking, so the ~1 s load is usually hidden.
-#   60  — unload after 60 s of inactivity (default)
-#   0   — keep the model in VRAM permanently (fastest first press after idle)
-idle_unload_seconds = 60
+# you are still speaking, so the load is usually hidden.
+#   0   — keep the model in VRAM permanently (default: no reload delay)
+#   60  — unload after 60 s of inactivity (frees ~1 GB VRAM)
+idle_unload_seconds = 0
 
 
 [stt]

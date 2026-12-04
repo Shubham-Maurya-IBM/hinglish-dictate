@@ -118,7 +118,7 @@ language = "hi"               # "hi" (Hindi/Hinglish) or "en" (English)
 paragraphs = true             # blank line between paragraphs on long clips (>10 s)
 
 [model]
-idle_unload_seconds = 60      # free Apex from VRAM after N idle seconds (0 = keep loaded)
+idle_unload_seconds = 0       # 0 = keep Apex loaded (default); 60 = free VRAM after 60 s idle
 
 [cleanup]
 language = "auto"             # auto | english | hinglish | off
@@ -156,15 +156,15 @@ For words untouched but formatting kept: `symbols = false`, `rules = true`.
 
 ### Model memory (idle unload)
 
-Like Superwhisper's `autoUnloadModels`, the daemon can release the Apex model
-from VRAM when it is not in use:
+The daemon can release the Apex model from VRAM when it is not in use. This is
+**off by default** (`idle_unload_seconds = 0`) so there is never a reload delay.
 
-- after `idle_unload_seconds` of no dictation, the model is freed (~1.15 GB VRAM → ~80 MB)
-- the next PTT press reloads it **in the background while you are speaking**, so the ~0.8–1 s load is usually hidden
-- set `idle_unload_seconds = 0` to keep it resident permanently (fastest first press)
+- `0` — keep the model resident (~1.15 GB VRAM), fastest every press (default)
+- `60` — free it after 60 s of inactivity (~1.15 GB VRAM → ~80 MB)
+- when enabled, the next PTT press reloads it **in the background while you are still speaking**, so the ~0.8–1 s load is usually hidden
 - override per run with `daemon.py --idle-unload 0` or `--idle-unload 120`
 
-Measured on an RTX A1000 6 GB: 1074 MiB → 82 MiB idle, reload 0.8 s.
+Measured with unloading enabled: 1074 MiB → 82 MiB idle, reload 0.8 s.
 
 ### Language modes
 

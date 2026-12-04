@@ -54,7 +54,7 @@ def _load_config():
         "paste":   {"method": "clipboard_paste", "paste_keys": "ctrl_shift_v", "paste_delay": 0.15},
         "audio":   {"sample_rate": 48000, "min_duration": 0.5},
         "stt":     {"language": "hi", "paragraphs": True},
-        "model":   {"idle_unload_seconds": 60},
+        "model":   {"idle_unload_seconds": 0},
         "cleanup": {"language": "auto", "english_llm": False},
     }
     if not _CONFIG_FILE.exists():
@@ -264,7 +264,7 @@ def _touch_model():
 
 def _idle_unload_seconds() -> float:
     try:
-        return max(0.0, float(CFG.get("model", {}).get("idle_unload_seconds", 60) or 0))
+        return max(0.0, float(CFG.get("model", {}).get("idle_unload_seconds", 0) or 0))
     except (TypeError, ValueError):
         return 60.0
 
