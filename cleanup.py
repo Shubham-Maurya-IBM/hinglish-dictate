@@ -222,7 +222,17 @@ def _load_llm():
         return _llm, _llm_mode
 
 
-_LLM_TIMEOUT = 5.0   # seconds — fall back to rules if LLM takes longer
+_LLM_TIMEOUT_BASE = 8.0    # seconds — minimum budget
+_LLM_TIMEOUT_PER_WORD = 0.15  # additional seconds per word in the input
+
+
+def _llm_timeout(text: str) -> float:
+    """Scale timeout with input length: 8s base + 0.15s per word.
+    Examples: 10 words → 9.5s | 50 words → 15.5s | 150 words → 30.5s | 300 words → 53s
+    Hard cap at 90s — if Qwen hasn't finished a 300-word cleanup in 90s, something is wrong.
+    """
+    words = len(text.split())
+    return min(_LLM_TIMEOUT_BASE + words * _LLM_TIMEOUT_PER_WORD, 90.0)
 
 
 def _english_llm(text: str) -> "str | None":
@@ -230,9 +240,11 @@ def _english_llm(text: str) -> "str | None":
     if llm is None:
         return None
 
-    # Run LLM in a thread with a timeout so a slow inference never blocks paste.
-    # _llm_lock serialises calls so the model doesn't get concurrent requests.
+    # Run LLM in a thread with a scaled timeout so a slow inference never blocks
+    # paste forever. _llm_lock serialises calls to prevent concurrent requests.
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as _TE
+
+    timeout = _llm_timeout(text)
 
     def _call():
         with _llm_lock:
@@ -250,9 +262,9 @@ def _english_llm(text: str) -> "str | None":
     with ThreadPoolExecutor(max_workers=1) as ex:
         fut = ex.submit(_call)
         try:
-            return fut.result(timeout=_LLM_TIMEOUT)
+            return fut.result(timeout=timeout)
         except _TE:
-            log.warning(f"Cleanup LLM timed out after {_LLM_TIMEOUT}s — using rules")
+            log.warning(f"Cleanup LLM timed out after {timeout:.0f}s — using rules")
             return None
 
 
