@@ -233,13 +233,16 @@ def run_cleanup(text: str) -> str:
         return text
 
 def _warmup_cleanup():
-    """Pre-load S1 Mini LLM in background so first real call is instant."""
+    """Pre-load the English cleanup LLM if config enables it."""
     try:
         mod = _get_cleanup()
-        mod._load_llm()
-        log.info("Cleanup LLM pre-warmed")
+        llm, mode = mod._load_llm()
+        if llm is None:
+            log.info("English cleanup LLM: disabled — English uses rules (Hindi unchanged)")
+        else:
+            log.info("Cleanup LLM pre-warmed")
     except Exception as e:
-        log.warning(f"S1 Mini warmup failed: {e}")
+        log.warning(f"Cleanup LLM warmup failed: {e}")
 
 # Start LLM warmup immediately after Whisper model loads (background thread)
 threading.Thread(target=_warmup_cleanup, daemon=True).start()

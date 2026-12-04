@@ -17,7 +17,7 @@
 #   2. Installs system packages (pw-record, wl-clipboard, ydotool, socat, etc.)
 #   3. Creates Python 3.12 venv and installs Python packages
 #   4. Downloads Whisper model (Oriserve/Whisper-Hindi2Hinglish-Apex, converted to ct2-int8)
-#   5. Downloads Qwen2.5-1.5B cleanup LLM (~986 MB)
+#   5. Optionally downloads the English cleanup LLM (Qwen2.5-1.5B)
 #   6. Installs systemd user services
 #   7. Installs GNOME Shell extension (optional)
 #   8. Asks which key to bind for push-to-talk and writes config.toml
@@ -271,20 +271,33 @@ PYEOF
 fi
 
 # =============================================================================
-# 5. DOWNLOAD CLEANUP LLM
+# 5. OPTIONAL ENGLISH CLEANUP LLM
 # =============================================================================
-step "Downloading Qwen2.5-1.5B cleanup LLM (~986 MB))"
+echo
+echo -e "${BOLD}  English post-processing (optional)${RESET}"
+echo "  This tool is built for Hindi/Hinglish dictation. Hindi cleanup is always"
+echo "  rule-based and costs nothing extra."
+echo
+echo "  English cleanup can use the Qwen2.5-1.5B LLM for better grammar, but it"
+echo "  costs ~941 MB on disk and ~1.6 GB of RAM."
+echo
+echo "  If you already dictate English with another app (Superwhisper, macOS"
+echo "  dictation, etc.), answer No — this tool stays Hindi-only and lean."
+echo
+read -r -p "  Install the English cleanup LLM? [y/N]: " want_english
+if [[ "${want_english:-n}" =~ ^[Yy]$ ]]; then
+    ENGLISH_LLM="true"
+    step "Downloading Qwen2.5-1.5B English cleanup LLM (~941 MB)"
 
-mkdir -p "$LLM_DIR"
-QWEN_PATH="$LLM_DIR/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-SYMLINK="$LLM_DIR/cleanup.gguf"
+    mkdir -p "$LLM_DIR"
+    QWEN_PATH="$LLM_DIR/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 
-if [[ -f "$QWEN_PATH" ]]; then
-    success "Qwen2.5-1.5B already downloaded, skipping"
-else
-    info "Downloading Qwen2.5-1.5B-Instruct Q4_K_M (Hinglish-aware, runs on GPU)"
-    info "Apache 2.0 licence — public model"
-    "$VPYTHON" - <<'PYEOF'
+    if [[ -f "$QWEN_PATH" ]]; then
+        success "Qwen2.5-1.5B already downloaded, skipping"
+    else
+        info "Downloading Qwen2.5-1.5B-Instruct Q4_K_M"
+        info "Apache 2.0 licence — public model"
+        "$VPYTHON" - <<'PYEOF'
 from huggingface_hub import hf_hub_download
 from pathlib import Path
 
@@ -297,7 +310,11 @@ hf_hub_download(
 )
 print("  Done.")
 PYEOF
-    success "Qwen2.5-1.5B downloaded"
+        success "Qwen2.5-1.5B downloaded"
+    fi
+else
+    ENGLISH_LLM="false"
+    success "English LLM skipped — Hindi/Hinglish only (English cleanup uses rules)"
 fi
 
 # =============================================================================
@@ -388,6 +405,7 @@ if [[ -f "$REPO_DIR/config.toml.example" ]]; then
         -e "s|key = \"KEY_F10\"|key = \"$HOTKEY\"|" \
         -e "s|paste_keys = \"ctrl_shift_v\"|paste_keys = \"$PASTE_KEYS\"|" \
         -e "s|method = \"clipboard_paste\"|method = \"$PASTE_METHOD\"|" \
+        -e "s|english_llm = false|english_llm = ${ENGLISH_LLM:-false}|" \
         "$REPO_DIR/config.toml.example" > "$CONFIG_FILE"
 else
     # Generate minimal config if template not found
@@ -406,6 +424,7 @@ min_duration = 0.5
 
 [cleanup]
 language = "auto"
+english_llm = ${ENGLISH_LLM:-false}
 TOML
 fi
 success "Config written to $CONFIG_FILE"

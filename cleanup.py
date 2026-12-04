@@ -257,18 +257,43 @@ _QWEN_SYSTEM = (
     "8. Output ONLY the reformatted transcript text. No commentary."
 )
 
+_llm        = None   # loaded Llama instance, or None
 _llm_mode   = None   # "qwen" or None
 _llm_tried  = False
 _llm_lock   = __import__('threading').Lock()
 
+_CONFIG_PATH = Path(__file__).parent / "config.toml"
+
+
+def english_llm_enabled() -> bool:
+    """
+    True only if config.toml has [cleanup] english_llm = true.
+
+    Default is False: the local model is used for Hindi/Hinglish, where cleanup
+    is rule-based anyway. English cleanup (Qwen2.5-1.5B) is opt-in because it
+    costs ~1.6 GB RAM, and most users pair this tool with an English-first
+    dictation app such as Superwhisper.
+    """
+    try:
+        import tomllib
+        with open(_CONFIG_PATH, "rb") as f:
+            cfg = tomllib.load(f)
+        return bool(cfg.get("cleanup", {}).get("english_llm", False))
+    except Exception:
+        return False
+
 
 def _load_llm():
-    """Load the best available cleanup LLM. Returns (llm, mode) or (None, None)."""
+    """Load the cleanup LLM if enabled. Returns (llm, mode) or (None, None)."""
     global _llm, _llm_mode, _llm_tried
     with _llm_lock:
         if _llm_tried:
             return _llm, _llm_mode
         _llm_tried = True
+
+        if not english_llm_enabled():
+            log.info("English cleanup LLM disabled (cleanup.english_llm = false) — rules only")
+            return None, None
 
         # Load Qwen2.5-1.5B
         if QWEN_PATH.exists():
@@ -296,7 +321,12 @@ def _load_llm():
                 use_mmap=True,
             )
             _llm_mode = mode
-            log.info(f"Cleanup LLM loaded: {model_path.name} (mode={mode}, gpu_layers=all)")
+            try:
+                _gpu = __import__("llama_cpp").llama_supports_gpu_offload()
+            except Exception:
+                _gpu = None
+            log.info(f"Cleanup LLM loaded: {model_path.name} "
+                     f"(mode={mode}, gpu_offload={_gpu})")
         except Exception as e:
             log.warning(f"Cleanup LLM load failed: {e} — using rules")
             _llm = None

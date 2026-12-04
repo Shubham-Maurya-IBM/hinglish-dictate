@@ -57,7 +57,7 @@ chmod +x install.sh
 The installer will:
 1. Install system packages
 2. Create a Python 3.12 venv and install all Python packages
-3. Download the Whisper model and Qwen2.5-1.5B cleanup LLM from HuggingFace
+3. Download the Whisper model from HuggingFace (and *optionally* the English cleanup LLM — see below)
 4. **Ask you which key to use** for push-to-talk (F10 default — leaves F9 free for Superwhisper)
 5. **Ask your paste preference** (Ctrl+V for most apps; Ctrl+Shift+V for terminals)
 6. Create `hotwords.txt` with example vocabulary hints
@@ -72,9 +72,22 @@ The installer will:
 | Model | Size | Licence | Purpose |
 |---|---|---|---|
 | [`Oriserve/Whisper-Hindi2Hinglish-Apex`](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) | 777 MB (ct2-int8) | Apache 2.0 | Hindi speech → Hinglish text (Whisper large-v3-turbo fine-tune) |
-| [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) | 986 MB | Apache 2.0 | English transcript cleanup — punctuation, grammar, self-correction, paragraphs (GPU) |
+| [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) | 941 MB | Apache 2.0 | **Optional** English cleanup — grammar, self-correction, paragraphs (~1.6 GB RAM). Not needed if another app handles English |
 
-All models are downloaded automatically by `install.sh`. No HuggingFace account needed.
+The Whisper model is always installed. The Qwen cleanup LLM is **optional**: the
+installer asks whether you want English post-processing. Say **no** if you dictate
+English with another app (e.g. Superwhisper) — the tool then stays Hindi/Hinglish
+only, uses ~2.1 GB less RAM, and never loads a second model.
+
+Measured footprint:
+
+| Setup | VRAM | RAM |
+|---|---|---|
+| Hindi-only (default) | ~1.15 GB | ~0.37 GB |
+| Hindi + English LLM | ~1.15 GB | ~2.5 GB |
+
+Hindi cleanup is always rule-based (0 ms, no model). The LLM is only ever used
+for pure-English text.
 
 ---
 
@@ -90,6 +103,10 @@ key = "KEY_F10"           # KEY_F9, KEY_RIGHTCTRL, KEY_CAPSLOCK, etc.
 method = "clipboard_paste"    # or "clipboard_only"
 paste_keys = "ctrl_v"         # "ctrl_shift_v" for terminals (Kitty, GNOME Terminal)
 paste_delay = 0.15            # seconds to wait before paste keystroke
+
+[cleanup]
+language = "auto"             # auto | english | hinglish | off
+english_llm = false           # true = load Qwen2.5-1.5B for English (+1.6 GB RAM)
 
 [audio]
 min_duration = 0.5            # discard accidental short keypresses

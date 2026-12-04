@@ -73,3 +73,15 @@ min_duration = 0.5
 # "hinglish" — always treat output as Hinglish (rule-based, fastest)
 # "off"      — no cleanup, raw Whisper output
 language = "auto"
+
+# English transcript cleanup with the Qwen2.5-1.5B LLM.
+#
+#   false (default) — never load the LLM. English output gets fast rule-based
+#                     cleanup (capitalisation, punctuation, contractions,
+#                     self-correction). Costs 0 MB extra.
+#                     Choose this if you dictate English with another tool,
+#                     e.g. Superwhisper, and keep this one for Hindi/Hinglish.
+#
+#   true            — load Qwen2.5-1.5B for English (better grammar, ~1.6 GB RAM,
+#                     1-5 s per sentence). Hindi still uses rules.
+english_llm = false
