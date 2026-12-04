@@ -114,28 +114,39 @@ _HINDI = re.compile(
     r'hai|hain|hoon|tha|thi|ho|hoga|hogi|hoge|kar|karo|karna|karte|karti|'
     r'gaya|gayi|gaye|gae|raha|rahi|rahe|lena|dena|rehna|aana|jaana|'
     r'sakte|sakti|sakta|chahiye|chahie|'
+    r'lenge|logi|lega|denge|dogi|dega|aaye|aayi|aaya|jayega|jayegi|'
+    r'kiya|kiye|kiye|karo|karte|karunga|karugi|'
     # pronouns / determiners
-    r'main|maine|mainne|mujhe|mera|meri|mere|hum|humko|tumhara|aap|yah|yeh|woh|'
+    r'main|maine|mainne|mujhe|mera|meri|mere|hum|humko|tumhara|aap|yah|yeh|woh|vo|'
     r'iska|iski|iske|unka|unki|inki|inhe|unhe|unko|'
+    r'mujhko|tumhe|tumko|apna|apni|apne|'
     # conjunctions / particles (unambiguous Hindi-only)
     r'aur|lekin|kyunki|isliye|islie|toh|nahi|nahin|'
-    r'ki|ko|se|pe|ka|ke|'
+    r'ki|ko|se|pe|ka|ke|mein|par|'
+    r'bhi|hi|na|ne|'
+    # postpositions
+    r'lie|liye|baad|pehle|pahle|saath|bina|tak|'
     # common Hinglish nouns / adjectives / adverbs
-    r'yaar|bhai|aaj|kal|abhi|zaroor|bilkul|theek|accha|sahi|galat|'
+    r'yaar|bhai|aaj|kal|abhi|zaroor|bilkul|theek|accha|acha|sahi|galat|'
     r'kya|kuch|sab|sabko|bahut|thoda|zyada|matlab|samajh|pata|bata|bol|'
     r'log|cheez|chiz|waqt|kaam|kab|kyun|kaise|'
     r'dekho|dekh|dekha|poora|poori|poore|'
     r'agar|warna|phir|baad|ab|'
     r'sabse|pahli|pahle|pehle|doosre|doosra|saath|'
-    r'pakad|maar|huya|hui|hua|hue'
+    r'pakad|maar|huya|hui|hua|hue|'
+    r'saara|saari|saare|zyada|thodi|thode|'
+    r'koi|kaafi|bilkul|zarur|zaroor|waise|aisa|aisi|aise'
     r')$',
     re.IGNORECASE
 )
 
 def _is_hinglish(text: str) -> bool:
-    """True if text has 2+ unambiguous Hindi/Hinglish tokens."""
+    """True if text has 1+ unambiguous Hindi/Hinglish tokens.
+    Threshold is 1 (not 2) because even one Hindi word in an English sentence
+    means we should NOT send it to Qwen (Qwen translates Hindi words to English).
+    """
     words = [re.sub(r"[^a-z]", "", w.lower()) for w in text.split()]
-    return sum(1 for w in words if w and _HINDI.match(w)) >= 2
+    return sum(1 for w in words if w and _HINDI.match(w)) >= 1
 
 
 # ── English contraction / reduction expansions ────────────────────────────────
@@ -449,33 +460,30 @@ def clean(text: str, force_english: bool = False) -> str:
     has_paragraphs = "\n\n" in text
     is_hinglish = _is_hinglish(text)
 
-    # Always try LLM first — Qwen2.5-3B handles both Hinglish and English.
-    # Rule-based is only used if LLM times out, fails, or translates Hindi words.
-    log.debug("cleanup: qwen (all text)")
+    # Hinglish → rules only (instant, 0ms).
+    # Qwen is a translation model at heart — it always converts Hindi words to English
+    # regardless of prompting. Rules preserve Hindi words exactly and are instant.
+    if is_hinglish:
+        log.debug("cleanup: hinglish rules")
+        if has_paragraphs:
+            paras = text.split("\n\n")
+            return "\n\n".join(_hinglish_rules(p) for p in paras if p.strip())
+        return _hinglish_rules(text)
+
+    # Pure English → Qwen LLM for grammar, self-correction, filler removal.
+    # Rule-based fallback if LLM times out or fails.
+    log.debug("cleanup: qwen (english)")
     result = _english_llm(text)
     if result:
-        # Always capitalize the first character — Qwen sometimes misses this for Hinglish
-        result = result[0].upper() + result[1:] if result else result
-        # Safety: if input was Hinglish and result lost Hindi words (translated),
-        # run Hinglish rules on top to restore capitalisation at minimum.
-        if is_hinglish:
-            in_hindi  = sum(1 for w in text.split()
-                            if _HINDI.match(re.sub(r"[^a-z]", "", w.lower())))
-            out_hindi = sum(1 for w in result.split()
-                            if _HINDI.match(re.sub(r"[^a-z]", "", w.lower())))
-            if out_hindi < in_hindi * 0.6:
-                # Qwen translated too many Hindi words — apply rules on top
-                log.debug("cleanup: qwen translated Hindi words, applying Hinglish rules")
-                result = _hinglish_rules(result)
+        result = result[0].upper() + result[1:]
         # If Qwen returned text unchanged, run rules for capitalisation at minimum
-        elif result.strip().lower() == text.strip().lower():
-            result = _hinglish_rules(result) if is_hinglish else _english_rules(result)
+        if result.strip().lower() == text.strip().lower():
+            result = _english_rules(result)
         return result
 
-    # Rule-based fallback (LLM timed out or not available)
-    log.debug("cleanup: rules fallback")
-    rule_fn = _hinglish_rules if is_hinglish else _english_rules
+    # Rule-based fallback
+    log.debug("cleanup: english rules fallback")
     if has_paragraphs:
         paras = text.split("\n\n")
-        return "\n\n".join(rule_fn(p) for p in paras if p.strip())
-    return rule_fn(text)
+        return "\n\n".join(_english_rules(p) for p in paras if p.strip())
+    return _english_rules(text)
