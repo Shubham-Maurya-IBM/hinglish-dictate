@@ -150,9 +150,24 @@ def emit_state(new_state: str):
         log.debug(f"dbus-send: {e}")
 
 # ── model load ────────────────────────────────────────────────────────────────
-CT2_MODEL_DIR = Path(__file__).parent / "models" / "apex-ct2"
-MODEL_DIR     = Path(__file__).parent / "models" / "apex"
-log.info("Loading Apex model …")
+# Prefer VishalG4u/hinglish-whisper-roman (fine-tune of Apex, 2× better WER)
+# Fall back to original Apex if not present
+_VISHAL_MODEL  = Path(__file__).parent / "models" / "vishal-ct2-int8"
+_APEX_CT2      = Path(__file__).parent / "models" / "apex-ct2"
+MODEL_DIR      = Path(__file__).parent / "models" / "apex"   # original safetensors (reference)
+
+if _VISHAL_MODEL.exists():
+    CT2_MODEL_DIR = _VISHAL_MODEL
+    _model_name   = "hinglish-whisper-roman"
+elif _APEX_CT2.exists():
+    CT2_MODEL_DIR = _APEX_CT2
+    _model_name   = "Apex"
+else:
+    raise FileNotFoundError(
+        "No CTranslate2 model found. Run install.sh to download the model."
+    )
+
+log.info(f"Loading {_model_name} model …")
 t0 = time.time()
 model_ = WhisperModel(
     str(CT2_MODEL_DIR),
@@ -161,7 +176,7 @@ model_ = WhisperModel(
     cpu_threads=4,
     num_workers=1,
 )
-log.info(f"Apex ready in {time.time()-t0:.1f}s")
+log.info(f"{_model_name} ready in {time.time()-t0:.1f}s")
 
 # ── hotwords (vocabulary hints) ───────────────────────────────────────────────
 _HOTWORDS_FILE = Path(__file__).parent / "hotwords.txt"

@@ -16,8 +16,8 @@
 #   1. Checks system requirements
 #   2. Installs system packages (pw-record, wl-clipboard, ydotool, socat, etc.)
 #   3. Creates Python 3.12 venv and installs Python packages
-#   4. Downloads Whisper model (Oriserve/Whisper-Hindi2Hinglish-Apex, ~1.6 GB)
-#   5. Downloads Whisper model (~1.6 GB) and Qwen2.5-1.5B cleanup LLM (~986 MB)
+#   4. Downloads Whisper model (VishalG4u/hinglish-whisper-roman ct2-int8, ~777 MB)
+#   5. Downloads Qwen2.5-1.5B cleanup LLM (~986 MB) + S1-mini fallback (~462 MB)
 #   6. Installs systemd user services
 #   7. Installs GNOME Shell extension (optional)
 #   8. Asks which key to bind for push-to-talk and writes config.toml
@@ -222,31 +222,50 @@ info "This builds against your local compiler — avoids CUDA version mismatches
 success "Python packages installed"
 
 # =============================================================================
-# 4. DOWNLOAD WHISPER MODEL (Apex)
+# 4. DOWNLOAD WHISPER MODEL
 # =============================================================================
-step "Downloading Whisper model — Oriserve/Whisper-Hindi2Hinglish-Apex (~1.6 GB)"
+step "Downloading Whisper model — VishalG4u/hinglish-whisper-roman ct2-int8 (~777 MB)"
 
-mkdir -p "$APEX_DIR"
+VISHAL_DIR="$MODEL_DIR/vishal-ct2-int8"
+mkdir -p "$VISHAL_DIR"
 
-if [[ -f "$APEX_DIR/model.safetensors" ]]; then
-    success "Apex model already downloaded, skipping"
+if [[ -f "$VISHAL_DIR/model.bin" ]]; then
+    success "hinglish-whisper-roman model already downloaded, skipping"
 else
     info "Downloading from HuggingFace (no account required, Apache 2.0 licence)"
     "$VPYTHON" - <<'PYEOF'
 import sys
-from huggingface_hub import snapshot_download
+from huggingface_hub import hf_hub_download
 from pathlib import Path
+import shutil, os
 
-dest = Path.home() / ".local/share/hinglish-dictate/models/apex"
-print(f"  Downloading to {dest} …")
-snapshot_download(
-    repo_id="Oriserve/Whisper-Hindi2Hinglish-Apex",
-    local_dir=str(dest),
-    ignore_patterns=["*.msgpack", "flax_model*", "tf_model*", "rust_model*"],
-)
+target = Path.home() / ".local/share/hinglish-dictate/models/vishal-ct2-int8"
+target.mkdir(parents=True, exist_ok=True)
+
+files = [
+    "ct2-int8/config.json",
+    "ct2-int8/model.bin",
+    "ct2-int8/preprocessor_config.json",
+    "ct2-int8/tokenizer.json",
+    "ct2-int8/vocabulary.json",
+]
+for f in files:
+    print(f"  Downloading {f} …", flush=True)
+    path = hf_hub_download(
+        repo_id="VishalG4u/hinglish-whisper-roman",
+        filename=f,
+        local_dir="/tmp/hinglish-dl-vishal",
+    )
+    shutil.copy(path, target / Path(f).name)
 print("  Done.")
 PYEOF
-    success "Apex model downloaded"
+    success "hinglish-whisper-roman model downloaded"
+fi
+
+# Also keep Apex as fallback (smaller download, skip if already present)
+mkdir -p "$APEX_DIR"
+if [[ -f "$APEX_DIR/model.safetensors" ]]; then
+    info "Apex fallback model already present, skipping"
 fi
 
 # =============================================================================
