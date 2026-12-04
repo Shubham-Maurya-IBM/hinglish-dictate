@@ -1,0 +1,45 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# hotwords.txt — vocabulary hints for the Whisper transcription model
+#
+# Add words here that Whisper gets wrong: proper nouns, brand names, tool names,
+# people's names, technical terms, project names, uncommon spellings.
+#
+# Format:
+#   • One entry per line
+#   • Blank lines and lines starting with # are ignored
+#   • Write exactly the spelling you want in the transcript
+#   • Case matters: "Bob" ≠ "bob" — use the capitalisation you want
+#   • Phrases are fine: "open source", "machine learning"
+#
+# How it works:
+#   These words are encoded as a "previous context" prompt fed to Whisper
+#   before transcription. Whisper is biased toward producing words it has
+#   "seen" in prior context, so listing a word here makes it far less likely
+#   to substitute a phonetically similar common word.
+#
+# After editing this file, restart the daemon:
+#   systemctl --user restart hinglish-dictate
+# ──────────────────────────────────────────────────────────────────────────────
+
+# ── People's names ────────────────────────────────────────────────────────────
+Nawazish
+Shubham
+
+# ── Tools / products / brands ─────────────────────────────────────────────────
+Bob
+IBM
+OpenCode
+GitHub
+HuggingFace
+Whisper
+llama
+GGUF
+
+# ── Technical terms ───────────────────────────────────────────────────────────
+open source
+local model
+fine-tune
+inference
+VRAM
+GPU
+API

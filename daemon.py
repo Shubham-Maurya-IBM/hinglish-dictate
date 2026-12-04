@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """
-Hinglish dictation daemon — v7
+Hinglish dictation daemon — v6
 
-Speed    : ~300 ms inference (fp16 + SDPA on CUDA/MPS, Apex model)
+Speed    : ~300 ms inference (transformers fp16 + SDPA, Apex model on GPU)
 Model    : Oriserve/Whisper-Hindi2Hinglish-Apex (1.5 GB fp16 on GPU)
 Cleanup  : S1-mini GGUF → punctuation, tone, filler removal (rule-based fallback)
-Privacy  : 100% local. Audio in RAM temp file, deleted before inference. No network.
+Privacy  : 100% local. Audio in RAM-backed /tmp/opencode, deleted before inference.
+Paste    : wl-copy to clipboard + Ctrl+Shift+V to paste in active window.
 
-Linux  — push-to-talk via evdev (/dev/input/*); paste via wl-copy + ydotool
-macOS  — push-to-talk via pynput (Quartz); paste via pbcopy + osascript Cmd+V
+Push-to-talk: hold F10 → recording starts; release F10 → transcribe.
+  Reads /dev/input directly via evdev — works on Wayland, no GNOME shortcut needed.
+  GNOME shortcut still exists as backup (sends RECORD/STOP via socket).
 
 Socket   : /tmp/hinglish-dictate.sock
 Commands : RECORD | STOP | CANCEL | STATUS
 """
 
-import os, sys, platform, warnings, logging, socket, threading, subprocess, tempfile, time, signal
-
-IS_MACOS = platform.system() == "Darwin"
-IS_LINUX = platform.system() == "Linux"
+import os, sys, warnings, logging, socket, threading, subprocess, tempfile, time, signal
 os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["KERNELS_VERBOSITY"] = "0"            # silence kernels-community noise
@@ -37,12 +36,9 @@ _CONFIG_FILE = Path(__file__).parent / "config.toml"
 
 def _load_config():
     """Load config.toml; return dict with defaults for any missing keys."""
-    # macOS uses different defaults: pynput key names and Cmd+V paste
-    _default_key   = "f10"          if IS_MACOS else "KEY_F10"
-    _default_paste = "cmd_v"        if IS_MACOS else "ctrl_shift_v"
     cfg = {
-        "hotkey":  {"key": _default_key},
-        "paste":   {"method": "clipboard_paste", "paste_keys": _default_paste, "paste_delay": 0.15},
+        "hotkey":  {"key": "KEY_F10"},
+        "paste":   {"method": "clipboard_paste", "paste_keys": "ctrl_shift_v", "paste_delay": 0.15},
         "audio":   {"sample_rate": 48000, "min_duration": 0.5},
         "cleanup": {"language": "auto"},
     }
@@ -86,15 +82,8 @@ def _load_config():
 
 CFG = _load_config()
 
-# Resolve hotkey:
-#   Linux — accepts "KEY_F10" evdev name or plain integer keycode
-#   macOS  — accepts pynput key name: "f10", "ctrl_r", "caps_lock", etc.
-def _resolve_key(key_spec):
-    """Return the platform-appropriate hotkey identifier from config."""
-    if IS_MACOS:
-        # Return raw string; pynput resolves it at listener creation time
-        return str(key_spec)
-    # Linux: resolve evdev keycode
+# Resolve hotkey: accept "KEY_F10" name or plain integer
+def _resolve_key(key_spec) -> int:
     if isinstance(key_spec, int):
         return key_spec
     from evdev import ecodes
@@ -103,13 +92,11 @@ def _resolve_key(key_spec):
         raise ValueError(f"Unknown key name: {key_spec!r}. Use a KEY_* name from evdev.")
     return code
 
-# Resolve paste key sequences for Linux (ydotool keycodes).
-# macOS always uses osascript Cmd+V — not in this table.
+# Resolve paste key sequences: list of [keycode, ...] chords to press in order
 _PASTE_SEQUENCES = {
-    "ctrl_shift_v": [[29, 42, 47]],         # Ctrl+Shift+V  — Linux terminals
-    "ctrl_v":       [[29, 47]],             # Ctrl+V         — Linux browsers/editors
-    "both":         [[29, 42, 47], [29, 47]], # both          — Linux (may double-paste)
-    "cmd_v":        [],                     # macOS: handled via osascript, not ydotool
+    "ctrl_shift_v": [[29, 42, 47]],   # Ctrl+Shift+V  — terminals
+    "ctrl_v":       [[29, 47]],        # Ctrl+V         — browsers, editors, GTK
+    "both":         [[29, 42, 47], [29, 47]],  # both (may double-paste in terminal)
 }
 
 # ── static config ─────────────────────────────────────────────────────────────
@@ -150,40 +137,69 @@ def emit_state(new_state: str):
     except Exception as e:
         log.debug(f"dbus-send: {e}")
 
-# ── GPU device selection ──────────────────────────────────────────────────────
-if torch.cuda.is_available():
-    _DEVICE     = "cuda"
-    _DTYPE      = torch.float16
-    _ATTN_IMPL  = "sdpa"
-elif IS_MACOS and torch.backends.mps.is_available():
-    _DEVICE     = "mps"
-    _DTYPE      = torch.float16   # MPS supports fp16 on macOS 13+
-    _ATTN_IMPL  = "eager"         # sdpa not fully supported on MPS yet
-else:
-    _DEVICE     = "cpu"
-    _DTYPE      = torch.float32   # fp16 on CPU causes numerical issues
-    _ATTN_IMPL  = "eager"
-
 # ── model load ────────────────────────────────────────────────────────────────
 log.info("Loading Apex model …")
 t0 = time.time()
 proc_  = WhisperProcessor.from_pretrained(MODEL_DIR)
 model_ = WhisperForConditionalGeneration.from_pretrained(
-    MODEL_DIR, torch_dtype=_DTYPE, device_map=_DEVICE,
-    attn_implementation=_ATTN_IMPL,
+    MODEL_DIR, dtype=torch.float16, device_map="cuda",
+    attn_implementation="sdpa",
 )
 model_.eval()
 # Fix generation_config to avoid per-call deprecation overhead
 model_.generation_config.max_length = None
 _suppress        = model_.generation_config.suppress_tokens
 _begin_suppress  = model_.generation_config.begin_suppress_tokens
-if _DEVICE == "cuda":
-    _vram = f"{torch.cuda.memory_allocated()/1024**3:.2f} GB VRAM"
-elif _DEVICE == "mps":
-    _vram = "Apple Silicon MPS"
-else:
-    _vram = "CPU"
-log.info(f"Apex ready in {time.time()-t0:.1f}s  ({_vram})")
+log.info(f"Apex ready in {time.time()-t0:.1f}s  ({torch.cuda.memory_allocated()/1024**3:.2f} GB VRAM)")
+
+# ── hotwords (vocabulary hints) ───────────────────────────────────────────────
+_HOTWORDS_FILE = Path(__file__).parent / "hotwords.txt"
+_prompt_ids    = None   # pre-encoded prompt tensor, or None if no hotwords
+
+def _load_hotwords():
+    """
+    Read hotwords.txt, encode as a Whisper prompt, and cache as a GPU tensor.
+    Called once at startup and whenever the file changes (auto-reload).
+    Returns the prompt token tensor or None if file missing / empty.
+    """
+    global _prompt_ids
+    if not _HOTWORDS_FILE.exists():
+        _prompt_ids = None
+        return
+    words = []
+    with open(_HOTWORDS_FILE) as f:
+        for line in f:
+            line = line.split("#")[0].strip()
+            if line:
+                words.append(line)
+    if not words:
+        _prompt_ids = None
+        return
+    prompt_text = ", ".join(words)
+    try:
+        ids = proc_.get_prompt_ids(prompt_text, return_tensors="pt")
+        _prompt_ids = ids.to("cuda")
+        log.info(f"Hotwords loaded: {len(words)} entries ({ids.shape[0]} tokens) → prompt bias active")
+    except Exception as e:
+        log.warning(f"Hotwords: could not encode ({e}), running without prompt bias")
+        _prompt_ids = None
+
+_load_hotwords()
+
+# Watch hotwords file for changes and auto-reload (no daemon restart needed)
+def _watch_hotwords():
+    last_mtime = _HOTWORDS_FILE.stat().st_mtime if _HOTWORDS_FILE.exists() else 0
+    while True:
+        time.sleep(5)
+        try:
+            mtime = _HOTWORDS_FILE.stat().st_mtime if _HOTWORDS_FILE.exists() else 0
+            if mtime != last_mtime:
+                last_mtime = mtime
+                _load_hotwords()
+        except Exception:
+            pass
+
+threading.Thread(target=_watch_hotwords, daemon=True).start()
 
 # ── cleanup module ────────────────────────────────────────────────────────────
 import importlib.util, sys as _sys
@@ -219,28 +235,18 @@ def _warmup_cleanup():
 # Start LLM warmup immediately after Whisper model loads (background thread)
 threading.Thread(target=_warmup_cleanup, daemon=True).start()
 
-# ── push-to-talk: platform-aware hotkey backend ───────────────────────────────
-PTT_KEY = _resolve_key(CFG["hotkey"]["key"])
-log.info(f"PTT key: {CFG['hotkey']['key']}")
+# ── push-to-talk: F10 (or configured key) via evdev ──────────────────────────
+try:
+    PTT_KEY = _resolve_key(CFG["hotkey"]["key"])
+    log.info(f"PTT key: {CFG['hotkey']['key']} (keycode {PTT_KEY})")
+except Exception as e:
+    PTT_KEY = 68   # fallback to F10
+    log.warning(f"Could not resolve hotkey ({e}), falling back to KEY_F10")
 
-# ──── macOS: skhd daemon drives start/stop via socket commands ────────────────
-# pynput is NOT used: it crashes on macOS 14+ (Sonoma/Sequoia/Tahoe) due to
-# a TSM threading bug (TSM calls must happen on the main thread; pynput fires
-# them from a background CGEventTap thread). skhd is a native C daemon that
-# avoids this entirely. It calls hinglish-toggle on key-down/up.
-#
-# The skhd config (~/.config/skhd/skhdrc) is written by mac_install.sh:
-#   rctrl : echo RECORD | socat -t1 - UNIX-CONNECT:/tmp/hinglish-dictate.sock
-#   rctrl ~: echo STOP   | socat -t1 - UNIX-CONNECT:/tmp/hinglish-dictate.sock
-#
-# So on macOS the daemon itself needs NO hotkey code — skhd sends socket
-# commands, and start_recording() / stop_and_transcribe() handle the rest.
-
-# ──── Linux: evdev reads /dev/input directly ──────────────────────────────────
 def _watch_keyboard(device_path: str):
     """
-    Watch one keyboard device for PTT key down/up (Linux only).
-    Does NOT grab exclusively — key still reaches compositor normally.
+    Watch one keyboard device for F10 down/up.
+    Does NOT grab exclusively — F10 still reaches compositor normally.
     Auto-retries on disconnect (Bluetooth keyboards come and go).
     """
     import evdev
@@ -263,9 +269,11 @@ def _watch_keyboard(device_path: str):
             log.warning(f"PTT: no permission for {device_path} — user must be in 'input' group")
             return   # permanent error, don't retry
         except FileNotFoundError:
+            # Device removed (Bluetooth disconnect) — wait and retry
             log.debug(f"PTT: {device_path} not found, waiting for reconnect …")
             time.sleep(2)
         except OSError as e:
+            # e.g. Errno 19 (No such device) on disconnect
             log.debug(f"PTT: {device_path} disconnected ({e}), retrying in 2s …")
             time.sleep(2)
         except Exception as e:
@@ -274,7 +282,7 @@ def _watch_keyboard(device_path: str):
 
 def _ptt_scanner():
     """
-    Continuously scan for keyboards with the PTT key and start a watcher thread.
+    Continuously scan for keyboards with F10 and start a watcher thread for each.
     Re-scans every 5 s so newly connected keyboards (Bluetooth) are picked up.
     """
     import evdev
@@ -302,19 +310,14 @@ def _ptt_scanner():
         time.sleep(5)
 
 def start_ptt_watchers():
-    """Start the PTT backend appropriate for this platform."""
-    if IS_MACOS:
-        # skhd drives PTT on macOS via socket commands — nothing to do here
-        log.info("PTT: macOS mode — skhd sends RECORD/STOP via socket (see ~/.config/skhd/skhdrc)")
-        return
-    # Linux: evdev
+    """Start the PTT keyboard scanner in a background thread."""
     try:
-        import evdev  # noqa
+        import evdev  # noqa — just check it's importable
     except ImportError:
-        log.warning("PTT: evdev not available — push-to-talk disabled (use socket commands)")
+        log.warning("PTT: evdev not available — push-to-talk disabled")
         return
     threading.Thread(target=_ptt_scanner, daemon=True).start()
-    log.info(f"PTT: evdev scanner started (hold {CFG['hotkey']['key']} to record)")
+    log.info("PTT: scanner started (hold F10 to record, release to transcribe)")
 
 
 def start_recording():
@@ -323,21 +326,14 @@ def start_recording():
         if state != "IDLE":
             return
         tmpdir = "/tmp/opencode" if os.path.isdir("/tmp/opencode") else "/tmp"
-        fd, path = tempfile.mkstemp(suffix=".wav", prefix="hinglish-", dir=tmpdir)
+        fd, path = tempfile.mkstemp(suffix=".wav", prefix="hinglish-",
+                                    dir=tmpdir)
         os.close(fd)
         rec_path       = path
         rec_start_time = time.monotonic()
-
-        if IS_MACOS:
-            # sox `rec` — ships with `brew install sox`
-            # -q = quiet (suppress progress meter), -b 16 = 16-bit PCM
-            rec_cmd = ["rec", "-q", "-r", "48000", "-b", "16", "-c", "1", path]
-        else:
-            # PipeWire recorder (Linux)
-            rec_cmd = ["pw-record", "--rate=48000", "--channels=1", path]
-
         rec_proc = subprocess.Popen(
-            rec_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            ["pw-record", "--rate=48000", "--channels=1", path],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         state = "RECORDING"
         log.info(f"Recording → {path}")
@@ -384,13 +380,14 @@ def stop_and_transcribe():
         if len(audio) <= CHUNK_SAMP + OVERLAP_SAMP:
             # Short clip — single inference
             feats = proc_(audio, sampling_rate=SAMPLE_RATE,
-                          return_tensors="pt").input_features.to(_DEVICE, _DTYPE)
+                          return_tensors="pt").input_features.to("cuda", torch.float16)
             with torch.no_grad():
                 out = model_.generate(
                     feats, language=LANG, task=TASK,
                     max_new_tokens=444,
                     suppress_tokens=_suppress,
                     begin_suppress_tokens=_begin_suppress,
+                    prompt_ids=_prompt_ids,
                 )
             raw = proc_.batch_decode(out, skip_special_tokens=True)[0].strip()
         else:
@@ -400,13 +397,14 @@ def stop_and_transcribe():
             while pos < len(audio):
                 chunk = audio[pos : pos + CHUNK_SAMP]
                 feats = proc_(chunk, sampling_rate=SAMPLE_RATE,
-                              return_tensors="pt").input_features.to(_DEVICE, _DTYPE)
+                              return_tensors="pt").input_features.to("cuda", torch.float16)
                 with torch.no_grad():
                     out = model_.generate(
                         feats, language=LANG, task=TASK,
                         max_new_tokens=444,
                         suppress_tokens=_suppress,
                         begin_suppress_tokens=_begin_suppress,
+                        prompt_ids=_prompt_ids,
                     )
                 parts.append(proc_.batch_decode(out, skip_special_tokens=True)[0].strip())
                 pos += CHUNK_SAMP - OVERLAP_SAMP
@@ -441,44 +439,28 @@ def stop_and_transcribe():
             log.info(f"Cleaned ({t_clean-t1:.2f}s): {text!r}")
 
         if text:
-            # ── 1. Copy to clipboard ──────────────────────────────────────────
-            if IS_MACOS:
-                subprocess.run(["pbcopy"], input=text.encode(),
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                subprocess.run(["wl-copy", "--", text],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # 1. Always copy to clipboard
+            subprocess.run(["wl-copy", "--", text],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-            # ── 2. Auto-paste ─────────────────────────────────────────────────
             paste_method = CFG["paste"]["method"]
             if paste_method == "clipboard_only":
                 log.debug("paste: clipboard only (no keystroke)")
             else:
+                # Send paste keystroke(s) after a short focus-recovery delay
                 delay = float(CFG["paste"].get("paste_delay", 0.15))
                 time.sleep(delay)
                 paste_key_name = CFG["paste"].get("paste_keys", "ctrl_shift_v")
-
-                if IS_MACOS:
-                    # osascript Cmd+V — works across all macOS apps
-                    # Requires Accessibility permission for the terminal/calling process
-                    subprocess.run(
-                        ["osascript", "-e",
-                         'tell application "System Events" to keystroke "v" using command down'],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                    )
-                else:
-                    # Linux: ydotool key chords
-                    sequences = _PASTE_SEQUENCES.get(paste_key_name,
-                                                     _PASTE_SEQUENCES["ctrl_shift_v"])
-                    for chord in sequences:
-                        args = []
-                        for key in chord:
-                            args.append(f"{key}:1")   # key down
-                        for key in reversed(chord):
-                            args.append(f"{key}:0")   # key up
-                        subprocess.run(["ydotool", "key", "--key-delay=50"] + args,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        time.sleep(0.05)              # small gap between chords
+                sequences = _PASTE_SEQUENCES.get(paste_key_name, _PASTE_SEQUENCES["ctrl_shift_v"])
+                for chord in sequences:
+                    args = []
+                    for key in chord:
+                        args.append(f"{key}:1")   # key down
+                    for key in reversed(chord):
+                        args.append(f"{key}:0")   # key up
+                    subprocess.run(["ydotool", "key", "--key-delay=50"] + args,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(0.05)              # small gap between chords
         else:
             log.info("Nothing heard")
 
@@ -562,5 +544,5 @@ def run_server():
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGINT,  lambda *_: sys.exit(0))
-    start_ptt_watchers()   # Linux: evdev scanner | macOS: logs skhd reminder
+    start_ptt_watchers()   # F10 hold-to-record via evdev
     run_server()           # socket server (also accepts RECORD/STOP commands)
