@@ -26,6 +26,15 @@ logging.getLogger("transformers").setLevel(logging.ERROR)
 logging.getLogger("httpx").setLevel(logging.ERROR)
 logging.getLogger("httpcore").setLevel(logging.ERROR)
 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
+
+# ── ydotool socket: ensure daemon can find ydotoold regardless of how it was started ──
+# ydotoold puts its socket at $XDG_RUNTIME_DIR/.ydotool_socket (e.g. /run/user/1000/)
+# but ydotool defaults to /tmp/.ydotool_socket. Set env if not already set.
+if not os.environ.get("YDOTOOL_SOCKET"):
+    _xdg_runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    _candidate = os.path.join(_xdg_runtime, ".ydotool_socket")
+    if os.path.exists(_candidate):
+        os.environ["YDOTOOL_SOCKET"] = _candidate
 logging.getLogger("kernels").setLevel(logging.ERROR)
 
 import soxr, soundfile as sf, numpy as np, torch
