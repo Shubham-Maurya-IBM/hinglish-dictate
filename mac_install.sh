@@ -16,7 +16,7 @@
 #   1. Checks system requirements, installs Homebrew if missing
 #   2. Installs system packages (sox, python@3.12, skhd, socat)
 #   3. Creates Python 3.12 venv and installs Python packages
-#   4. Downloads Whisper model (~1.6 GB) and S1-mini cleanup LLM (~462 MB)
+#   4. Downloads Whisper model (~1.6 GB) and Qwen2.5-1.5B cleanup LLM (~986 MB)
 #   5. Writes skhd hotkey config (hold-to-record via native C daemon)
 #   6. Installs launchd service for auto-start on login
 #   7. Asks which key and paste preference, writes config.toml
@@ -136,7 +136,7 @@ info "Installing core Python packages"
     soxr \
     kernels
 
-info "Installing llama-cpp-python (S1-mini cleanup LLM)"
+info "Installing llama-cpp-python (Qwen2.5-1.5B cleanup LLM)"
 if [[ "$ARCH" == "arm64" ]]; then
     # Apple Silicon: build with Metal backend for GPU-accelerated GGUF inference
     CMAKE_ARGS="-DGGML_METAL=on" \
@@ -176,17 +176,40 @@ PYEOF
 fi
 
 # =============================================================================
-# 5. DOWNLOAD S1-MINI CLEANUP LLM
+# 5. DOWNLOAD CLEANUP LLMs
 # =============================================================================
-step "Downloading S1-mini cleanup LLM — superwhisper/s1-mini-GGUF (~462 MB)"
+step "Downloading Qwen2.5-1.5B cleanup LLM — bartowski/Qwen2.5-1.5B-Instruct-GGUF (~986 MB)"
 
 mkdir -p "$LLM_DIR"
+QWEN_PATH="$LLM_DIR/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 S1_PATH="$LLM_DIR/s1-mini-q4_k_m.gguf"
 SYMLINK="$LLM_DIR/cleanup.gguf"
 
-if [[ -f "$S1_PATH" ]]; then
-    success "S1-mini already downloaded, skipping"
+if [[ -f "$QWEN_PATH" ]]; then
+    success "Qwen2.5-1.5B already downloaded, skipping"
 else
+    info "Downloading Qwen2.5-1.5B-Instruct Q4_K_M (Hinglish-aware, runs on GPU/MPS)"
+    info "Apache 2.0 licence — public model"
+    "$VPYTHON" - <<'PYEOF'
+from huggingface_hub import hf_hub_download
+from pathlib import Path
+
+dest = Path.home() / ".local/share/hinglish-dictate/models/cleanup-llm"
+print(f"  Downloading to {dest} ...")
+hf_hub_download(
+    repo_id="bartowski/Qwen2.5-1.5B-Instruct-GGUF",
+    filename="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+    local_dir=str(dest),
+)
+print("  Done.")
+PYEOF
+    success "Qwen2.5-1.5B downloaded"
+fi
+
+if [[ -f "$S1_PATH" ]]; then
+    info "S1-mini already present (English fallback)"
+else
+    info "Downloading S1-mini fallback (~462 MB, English-only, used if Qwen absent)"
     "$VPYTHON" - <<'PYEOF'
 from huggingface_hub import hf_hub_download
 from pathlib import Path
