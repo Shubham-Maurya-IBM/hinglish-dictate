@@ -370,10 +370,16 @@ def stop_and_transcribe():
             audio = soxr.resample(audio.astype(np.float32), sr, SAMPLE_RATE)
 
         # ── Transcribe locally on GPU ─────────────────────────────────────────
-        # Whisper's context window is 30 s. For longer recordings chunk it.
-        CHUNK_S     = 28          # seconds per chunk (leave headroom)
-        CHUNK_SAMP  = CHUNK_S * SAMPLE_RATE
-        OVERLAP_S   = 1           # 1-second overlap to avoid cutting mid-word
+        # Whisper's context window is 448 tokens total (max_target_positions).
+        # prompt_ids consume some of that budget, so cap max_new_tokens accordingly.
+        WHISPER_MAX_TOKENS = 448
+        RESERVED_FOR_SPECIAL = 4   # language/task/timestamp tokens
+        prompt_len = int(_prompt_ids.shape[0]) if _prompt_ids is not None else 0
+        _max_new_tokens = WHISPER_MAX_TOKENS - prompt_len - RESERVED_FOR_SPECIAL
+
+        CHUNK_S      = 28
+        CHUNK_SAMP   = CHUNK_S * SAMPLE_RATE
+        OVERLAP_S    = 1
         OVERLAP_SAMP = OVERLAP_S * SAMPLE_RATE
 
         t0 = time.perf_counter()
@@ -384,7 +390,7 @@ def stop_and_transcribe():
             with torch.no_grad():
                 out = model_.generate(
                     feats, language=LANG, task=TASK,
-                    max_new_tokens=444,
+                    max_new_tokens=_max_new_tokens,
                     suppress_tokens=_suppress,
                     begin_suppress_tokens=_begin_suppress,
                     prompt_ids=_prompt_ids,
@@ -401,7 +407,7 @@ def stop_and_transcribe():
                 with torch.no_grad():
                     out = model_.generate(
                         feats, language=LANG, task=TASK,
-                        max_new_tokens=444,
+                        max_new_tokens=_max_new_tokens,
                         suppress_tokens=_suppress,
                         begin_suppress_tokens=_begin_suppress,
                         prompt_ids=_prompt_ids,
