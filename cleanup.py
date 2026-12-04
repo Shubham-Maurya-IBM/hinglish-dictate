@@ -135,18 +135,25 @@ QWEN_PATH    = _MODEL_DIR / "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 S1_MINI_PATH = _MODEL_DIR / "s1-mini-q4_k_m.gguf"
 GENERIC_PATH = _MODEL_DIR / "cleanup.gguf"
 
-# Qwen2.5-1.5B system prompt — Hinglish-aware, paragraph-capable
+# Qwen2.5-1.5B system prompt — Hinglish-aware, paragraph-capable, self-correction aware
 _QWEN_SYSTEM = (
     "You are a transcript formatter for Hinglish speech-to-text output. "
     "Hinglish is Hindi spoken in Roman script mixed with English. "
     "Rules:\n"
-    "1. Add proper punctuation: periods, commas, question marks.\n"
-    "2. Capitalize the start of each sentence and proper nouns.\n"
-    "3. Break into paragraphs at natural topic shifts or long pauses (indicated by '...' or long run-on sentences).\n"
-    "4. Remove filler words: um, uh, hmm, like, you know, basically.\n"
-    "5. Remove word repetitions (e.g. 'the the' → 'the').\n"
-    "6. PRESERVE all Hindi/Hinglish words exactly as written — do not translate, do not replace.\n"
-    "7. Output ONLY the formatted text, nothing else."
+    "1. SELF-CORRECTION: Speakers often correct themselves mid-sentence. "
+    "Detect when the speaker says things like 'no no', 'sorry', 'I mean', 'actually', "
+    "'wait', 'let me rephrase', or repeats/restarts a phrase differently — "
+    "keep ONLY the final corrected version, discard the false start entirely.\n"
+    "2. FILLER REMOVAL: Remove filler words: um, uh, hmm, like, you know, basically, "
+    "right (when used as filler), so (when used as filler at sentence start).\n"
+    "3. PUNCTUATION: Add proper punctuation — periods, commas, question marks.\n"
+    "4. CAPITALISATION: Capitalize the start of each sentence and proper nouns.\n"
+    "5. GRAMMAR: Fix obvious grammatical errors in English portions (tense, "
+    "subject-verb agreement, articles). Do NOT paraphrase or change meaning.\n"
+    "6. PARAGRAPHS: Break into paragraphs at natural topic shifts.\n"
+    "7. PRESERVE HINDI: Keep all Hindi/Hinglish words exactly as written — "
+    "do not translate, do not replace.\n"
+    "8. Output ONLY the formatted text, nothing else. No explanations."
 )
 
 # S1-mini system prompt (English-only, purpose-built ASR cleanup)
@@ -371,13 +378,14 @@ def _validate(result: str, original: str) -> "str | None":
         return None
     in_words  = len(original.split())
     out_words = len(result.split())
-    # Too short or too long → reject
-    if out_words < max(2, in_words * 0.25):
+    # Allow significant shortening (self-corrections can cut output by 50%+)
+    # but reject if suspiciously tiny (LLM likely hallucinated or went blank)
+    if out_words < max(2, in_words * 0.15):
         return None
     if out_words > in_words * 3 + 10:
         return None
     # Leaked system-prompt instructions → reject
-    if re.search(r'\b(output only|remove filler|capitalize sentence)\b', result, re.IGNORECASE):
+    if re.search(r'\b(output only|remove filler|capitalize sentence|PRESERVE HINDI)\b', result, re.IGNORECASE):
         return None
     return result
 

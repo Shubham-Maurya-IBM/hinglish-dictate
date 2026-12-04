@@ -347,11 +347,13 @@ def _get_mpris_players() -> list:
 
 
 def _mpris_send(player: str, method: str):
+    # gdbus call works reliably with Brave/Chromium (dbus-send silently no-ops)
     subprocess.run(
-        ["dbus-send", "--session", f"--dest={player}",
-         "/org/mpris/MediaPlayer2",
-         f"org.mpris.MediaPlayer2.Player.{method}"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1
+        ["gdbus", "call", "--session",
+         "--dest", player,
+         "--object-path", "/org/mpris/MediaPlayer2",
+         "--method", f"org.mpris.MediaPlayer2.Player.{method}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2
     )
 
 
