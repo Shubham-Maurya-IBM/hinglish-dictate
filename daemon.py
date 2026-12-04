@@ -53,7 +53,7 @@ def _load_config():
         "hotkey":  {"key": "KEY_F10"},
         "paste":   {"method": "clipboard_paste", "paste_keys": "ctrl_shift_v", "paste_delay": 0.15},
         "audio":   {"sample_rate": 48000, "min_duration": 0.5},
-        "stt":     {"language": "hi"},
+        "stt":     {"language": "hi", "paragraphs": True},
         "model":   {"idle_unload_seconds": 60},
         "cleanup": {"language": "auto", "english_llm": False},
     }
@@ -126,6 +126,9 @@ def _parse_cli():
                    help="speech-recognition language code (default: hi)")
     p.add_argument("--idle-unload", metavar="SECONDS", type=float,
                    help="free the Apex model from VRAM after N idle seconds (0 = keep loaded)")
+    p.add_argument("--raw", action="store_true",
+                   help="disable all post-processing: no rules, no spoken-symbol "
+                        "conversion, no paragraph breaks (raw Whisper output)")
     return p.parse_args()
 
 def _apply_cli(args):
@@ -139,6 +142,12 @@ def _apply_cli(args):
         CFG["stt"]["language"] = args.stt_language
     if args.idle_unload is not None:
         CFG["model"]["idle_unload_seconds"] = max(0.0, float(args.idle_unload))
+    if args.raw:
+        CFG["cleanup"]["language"] = "off"
+        CFG["stt"]["paragraphs"] = False
+        # Picked up by cleanup.py when it is imported later.
+        os.environ["HINGLISH_SYMBOLS"] = "0"
+        os.environ["HINGLISH_RULES"] = "0"
 
 if __name__ == "__main__":
     _apply_cli(_parse_cli())
@@ -576,7 +585,9 @@ def stop_and_transcribe():
         t0 = time.perf_counter()
         # Use word timestamps only for long clips (>10s) where paragraph breaks matter.
         # beam_size=5 is required — beam_size=1 (greedy) causes infinite loops with this model.
-        use_word_ts = actual_dur > 10.0
+        paragraphs_on = (bool(CFG.get("stt", {}).get("paragraphs", True))
+                         and str(CFG.get("cleanup", {}).get("language", "auto")).lower() != "off")
+        use_word_ts = actual_dur > 10.0 and paragraphs_on
 
         fw_segments, _ = _load_model().transcribe(
             audio,

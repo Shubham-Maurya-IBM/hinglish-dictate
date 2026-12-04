@@ -95,14 +95,28 @@ idle_unload_seconds = 60
 #                    model for English; Superwhisper is usually better).
 language = "hi"
 
+# Insert blank lines between paragraphs when a long clip (>10 s) has a
+# silence of 1.5 s or more. Set false to keep one continuous block of text.
+paragraphs = true
+
 
 [cleanup]
 # Language-aware cleanup after transcription.
 # "auto"     — detect Hinglish vs English automatically (default)
 # "english"  — always treat output as English
 # "hinglish" — always treat output as Hinglish (rule-based, fastest)
-# "off"      — no cleanup, raw Whisper output
+# "off"      — no post-processing at all: raw Whisper output
 language = "auto"
+
+# Spoken symbols → characters: "at the rate" → @, "dot com" → .com,
+# "50 percent" → 50%, "comma" → ",". Set false to leave words untouched.
+symbols = true
+
+# Rule formatting: remove fillers (um, you know, I mean), collapse repeated
+# words ("bahut bahut" → "bahut"), insert commas before aur/lekin/par/toh,
+# capitalise the first letter and add a final full stop.
+# Set false to keep the transcript exactly as recognised (symbols still apply).
+rules = true
 
 # English transcript cleanup with the Qwen2.5-1.5B LLM.
 #

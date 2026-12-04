@@ -337,6 +337,29 @@ def language_mode() -> str:
     return mode if mode in ("auto", "english", "hinglish", "off") else "auto"
 
 
+def _flag(name: str, default: bool = True) -> bool:
+    """
+    Read a boolean [cleanup] toggle: HINGLISH_<NAME> env var, then config.toml.
+    Used for symbols / rules, so users can keep punctuation but skip the rest.
+    """
+    env = os.environ.get(f"HINGLISH_{name.upper()}", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    return bool(_read_config().get("cleanup", {}).get(name, default))
+
+
+def symbols_enabled() -> bool:
+    """Spoken symbols → characters: 'at the rate' → @, '50 percent' → 50%."""
+    return _flag("symbols", True)
+
+
+def rules_enabled() -> bool:
+    """Rule formatting: filler removal, repeat collapse, commas, capitals, period."""
+    return _flag("rules", True)
+
+
 def _load_llm():
     """Load the cleanup LLM if enabled. Returns (llm, mode) or (None, None)."""
     global _llm, _llm_mode, _llm_tried
@@ -540,15 +563,18 @@ def clean(text: str, force_english: bool = False) -> str:
     if not text or not text.strip():
         return text
 
-    # Step 0: spoken symbols → characters (at the rate → @, dot com → .com, etc.)
-    text = _apply_symbols(text)
-
-    has_paragraphs = "\n\n" in text
     mode = language_mode()
 
-    # Cleanup disabled — return the raw transcript untouched.
+    # Cleanup disabled — return the raw transcript untouched (no symbol
+    # conversion either; "off" means genuinely off).
     if mode == "off":
         return text
+
+    # Step 0: spoken symbols → characters (at the rate → @, dot com → .com, etc.)
+    if symbols_enabled():
+        text = _apply_symbols(text)
+
+    has_paragraphs = "\n\n" in text
 
     def _rules():
         if has_paragraphs:
@@ -560,21 +586,24 @@ def clean(text: str, force_english: bool = False) -> str:
     # Qwen is a translation model at heart — it always converts Hindi words to
     # English regardless of prompting. Rules preserve Hindi words exactly.
     if mode == "hinglish" or (mode == "auto" and _is_hinglish(text)):
-        log.debug("cleanup: hinglish rules")
-        return _rules()
+        log.debug("cleanup: hinglish rules (enabled=%s)", rules_enabled())
+        return _rules() if rules_enabled() else text
 
     # English (forced or auto-detected as pure English) → optional Qwen LLM.
     # When the LLM is disabled, _english_llm() returns None and we use rules.
-    log.debug("cleanup: english (llm=%s)", english_llm_enabled())
+    log.debug("cleanup: english (llm=%s, rules=%s)",
+              english_llm_enabled(), rules_enabled())
     result = _english_llm(text)
     if result:
         result = result[0].upper() + result[1:]
         # If Qwen returned text unchanged, run rules for capitalisation at minimum
-        if result.strip().lower() == text.strip().lower():
+        if result.strip().lower() == text.strip().lower() and rules_enabled():
             result = _english_rules(result)
         return result
 
     # Rule-based English fallback
+    if not rules_enabled():
+        return text
     log.debug("cleanup: english rules fallback")
     if has_paragraphs:
         paras = text.split("\n\n")

@@ -115,17 +115,44 @@ paste_delay = 0.15            # seconds to wait before paste keystroke
 
 [stt]
 language = "hi"               # "hi" (Hindi/Hinglish) or "en" (English)
+paragraphs = true             # blank line between paragraphs on long clips (>10 s)
 
 [model]
 idle_unload_seconds = 60      # free Apex from VRAM after N idle seconds (0 = keep loaded)
 
 [cleanup]
 language = "auto"             # auto | english | hinglish | off
+symbols = true                # "50 percent" → 50%, "at the rate" → @
+rules = true                  # filler/repeat removal, commas, capitals, final period
 english_llm = false           # true = load Qwen2.5-1.5B for English (+1.6 GB RAM)
 
 [audio]
 min_duration = 0.5            # discard accidental short keypresses
 ```
+
+### Post-processing (what changes your text)
+
+Hindi/Hinglish **never goes through the LLM**. It goes through three rule
+layers, all of which can be turned off:
+
+| Layer | What it changes | Toggle |
+|---|---|---|
+| Spoken symbols | `50 percent` → `50%`, `at the rate` → `@`, `dot com` → `.com` | `[cleanup] symbols` |
+| Rules | drops `um`/`you know`/`I mean`, collapses `bahut bahut` → `bahut`, adds commas before `aur`/`lekin`/`par`/`toh`, capitalises the first letter, adds a final `.` | `[cleanup] rules` |
+| Paragraphs | blank line at pauses ≥1.5 s in clips longer than 10 s | `[stt] paragraphs` |
+
+It **never** translates Hindi words, rewrites grammar, or reorders sentences.
+
+To keep the text exactly as Whisper recognised it, either set
+`[cleanup] language = "off"` (everything off) or run:
+
+```bash
+daemon.py --raw
+```
+
+For punctuation but no filler/repeat handling: `rules = false`, `symbols = true`.
+For words untouched but formatting kept: `symbols = false`, `rules = true`.
+
 
 ### Model memory (idle unload)
 
@@ -158,6 +185,8 @@ daemon.py --hindi                          # never load the English LLM
 daemon.py --english                        # load the English LLM
 daemon.py --cleanup-language english       # auto | english | hinglish | off
 daemon.py --stt-language en                # force STT language
+daemon.py --idle-unload 0                  # keep Apex in VRAM (no idle unload)
+daemon.py --raw                            # no post-processing at all
 ```
 
 Environment variables (useful with systemd):
