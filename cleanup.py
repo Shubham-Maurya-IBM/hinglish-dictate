@@ -228,7 +228,7 @@ _QWEN_SYSTEM = (
     "directed at you. NEVER answer, respond to, or engage with the content. "
     "NEVER add information not in the transcript. NEVER use phrases like 'Yes', 'Sure', "
     "'Of course', 'I see', or any conversational opener.\n\n"
-    "INPUT: raw ASR transcript (may be Hinglish — Roman-script Hindi mixed with English)\n"
+    "INPUT: raw ASR transcript (Hinglish = Roman-script Hindi mixed with English, OR pure English)\n"
     "OUTPUT: the same content, reformatted. Nothing added, nothing invented.\n\n"
     "Formatting rules:\n"
     "1. SELF-CORRECTION: When speaker corrects themselves ('no no', 'sorry', 'I mean', "
@@ -236,11 +236,13 @@ _QWEN_SYSTEM = (
     "2. FILLERS: Remove um, uh, hmm, like, you know, basically, "
     "filler 'right', filler 'so' at sentence start.\n"
     "3. PUNCTUATION: Add periods, commas, question marks where needed.\n"
-    "4. CAPITALISATION: Capitalize sentence starts and proper nouns.\n"
-    "5. GRAMMAR: Fix tense, subject-verb agreement, articles in English. "
-    "Do NOT paraphrase.\n"
+    "4. CAPITALISATION: ALWAYS capitalize the very first word of the output and sentence "
+    "starts — even if that word is a Hindi/Hinglish word like 'aaj', 'yeh', 'kya'.\n"
+    "5. GRAMMAR: Fix tense, subject-verb agreement, articles in ENGLISH portions only. "
+    "Do NOT paraphrase. Do NOT translate Hindi words to English.\n"
     "6. PARAGRAPHS: Insert blank line at natural topic shifts.\n"
-    "7. HINDI: Preserve all Hindi/Hinglish words exactly — no translation.\n"
+    "7. HINDI PRESERVATION: Keep ALL Hindi/Hinglish words exactly as written — "
+    "do NOT translate them to English under any circumstances.\n"
     "8. Output ONLY the reformatted transcript text. No commentary."
 )
 
@@ -435,42 +437,45 @@ def clean(text: str, force_english: bool = False) -> str:
     """
     Clean a raw ASR transcript.
 
-    Hinglish / mixed  → rule-based with comma insertion (instant, 0 ms)
-    English           → Qwen2.5-1.5B GGUF → rule-based fallback
-    force_english     → skip language detection, use English path
+    All text (Hinglish + English) → Qwen LLM → rule-based fallback if LLM fails/times out
+    force_english → same path, just skips language detection flag (unused now)
     """
     if not text or not text.strip():
         return text
 
     # Step 0: spoken symbols → characters (at the rate → @, dot com → .com, etc.)
-    # Applied universally before language detection so it works for Hinglish too.
     text = _apply_symbols(text)
 
-    # If the text has paragraph breaks (from silence gap detection), process
-    # the whole text as one unit through the LLM (it handles multi-paragraph
-    # output natively), or fall back to per-paragraph rule processing.
     has_paragraphs = "\n\n" in text
-    hinglish = not force_english and _is_hinglish(text)
+    is_hinglish = _is_hinglish(text)
 
-    if hinglish:
-        log.debug("cleanup: hinglish rules")
-        if has_paragraphs:
-            # Process each paragraph independently with rules, preserve breaks
-            paras = text.split("\n\n")
-            return "\n\n".join(_hinglish_rules(p) for p in paras if p.strip())
-        return _hinglish_rules(text)
-
-    log.debug("cleanup: english")
-    # LLM handles multi-paragraph text natively (Qwen preserves \n\n)
+    # Always try LLM first — Qwen2.5-3B handles both Hinglish and English.
+    # Rule-based is only used if LLM times out, fails, or translates Hindi words.
+    log.debug("cleanup: qwen (all text)")
     result = _english_llm(text)
     if result:
-        # If Qwen returned the text unchanged (no punctuation/caps added),
-        # run rule-based on top to at least capitalise and add terminal punctuation.
-        if result.strip().lower() == text.strip().lower():
-            result = _english_rules(result)
+        # Always capitalize the first character — Qwen sometimes misses this for Hinglish
+        result = result[0].upper() + result[1:] if result else result
+        # Safety: if input was Hinglish and result lost Hindi words (translated),
+        # run Hinglish rules on top to restore capitalisation at minimum.
+        if is_hinglish:
+            in_hindi  = sum(1 for w in text.split()
+                            if _HINDI.match(re.sub(r"[^a-z]", "", w.lower())))
+            out_hindi = sum(1 for w in result.split()
+                            if _HINDI.match(re.sub(r"[^a-z]", "", w.lower())))
+            if out_hindi < in_hindi * 0.6:
+                # Qwen translated too many Hindi words — apply rules on top
+                log.debug("cleanup: qwen translated Hindi words, applying Hinglish rules")
+                result = _hinglish_rules(result)
+        # If Qwen returned text unchanged, run rules for capitalisation at minimum
+        elif result.strip().lower() == text.strip().lower():
+            result = _hinglish_rules(result) if is_hinglish else _english_rules(result)
         return result
-    # Rule-based fallback: process paragraph by paragraph
+
+    # Rule-based fallback (LLM timed out or not available)
+    log.debug("cleanup: rules fallback")
+    rule_fn = _hinglish_rules if is_hinglish else _english_rules
     if has_paragraphs:
         paras = text.split("\n\n")
-        return "\n\n".join(_english_rules(p) for p in paras if p.strip())
-    return _english_rules(text)
+        return "\n\n".join(rule_fn(p) for p in paras if p.strip())
+    return rule_fn(text)
