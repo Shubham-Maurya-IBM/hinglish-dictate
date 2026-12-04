@@ -20,7 +20,7 @@ Socket   : /tmp/hinglish-dictate.sock
 Commands : RECORD | STOP | CANCEL | STATUS
 """
 
-import os, sys, warnings, logging, socket, threading, subprocess, tempfile, time, signal
+import os, sys, warnings, logging, socket, threading, subprocess, tempfile, time, signal, gc
 os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 os.environ["KERNELS_VERBOSITY"] = "0"            # silence kernels-community noise
@@ -54,6 +54,7 @@ def _load_config():
         "paste":   {"method": "clipboard_paste", "paste_keys": "ctrl_shift_v", "paste_delay": 0.15},
         "audio":   {"sample_rate": 48000, "min_duration": 0.5},
         "stt":     {"language": "hi"},
+        "model":   {"idle_unload_seconds": 60},
         "cleanup": {"language": "auto", "english_llm": False},
     }
     if not _CONFIG_FILE.exists():
@@ -123,6 +124,8 @@ def _parse_cli():
                    help="cleanup routing: auto (detect), english, hinglish, off")
     p.add_argument("--stt-language", metavar="CODE",
                    help="speech-recognition language code (default: hi)")
+    p.add_argument("--idle-unload", metavar="SECONDS", type=float,
+                   help="free the Apex model from VRAM after N idle seconds (0 = keep loaded)")
     return p.parse_args()
 
 def _apply_cli(args):
@@ -134,6 +137,8 @@ def _apply_cli(args):
         CFG["cleanup"]["language"] = args.language
     if args.stt_language:
         CFG["stt"]["language"] = args.stt_language
+    if args.idle_unload is not None:
+        CFG["model"]["idle_unload_seconds"] = max(0.0, float(args.idle_unload))
 
 if __name__ == "__main__":
     _apply_cli(_parse_cli())
@@ -196,23 +201,95 @@ def emit_state(new_state: str):
     except Exception as e:
         log.debug(f"dbus-send: {e}")
 
-# ── model load ────────────────────────────────────────────────────────────────
+# ── model load / idle unload ──────────────────────────────────────────────────
 CT2_MODEL_DIR = Path(__file__).parent / "models" / "apex-ct2"
 if not CT2_MODEL_DIR.exists():
     raise FileNotFoundError(
         f"Model not found at {CT2_MODEL_DIR}. Run install.sh to download."
     )
 
-log.info("Loading Apex model …")
-t0 = time.time()
-model_ = WhisperModel(
-    str(CT2_MODEL_DIR),
-    device="cuda",
-    compute_type="int8_float16",
-    cpu_threads=4,
-    num_workers=1,
-)
-log.info(f"Apex ready in {time.time()-t0:.1f}s")
+_model              = None
+_model_lock         = threading.RLock()
+_model_last_used    = time.monotonic()
+_model_load_seconds = 0.0
+
+
+def _load_model():
+    """Return the resident Apex model, loading it if it was unloaded."""
+    global _model, _model_last_used, _model_load_seconds
+    with _model_lock:
+        if _model is not None:
+            return _model
+        log.info("Loading Apex model …")
+        t0 = time.time()
+        _model = WhisperModel(
+            str(CT2_MODEL_DIR),
+            device="cuda",
+            compute_type="int8_float16",
+            cpu_threads=4,
+            num_workers=1,
+        )
+        _model_load_seconds = time.time() - t0
+        _model_last_used = time.monotonic()
+        log.info(f"Apex ready in {_model_load_seconds:.1f}s")
+        return _model
+
+
+def _unload_model(reason: str = "idle"):
+    """Drop the model reference so CTranslate2 releases its VRAM."""
+    global _model
+    with _model_lock:
+        if _model is None:
+            return False
+        _model = None
+        gc.collect()
+        log.info(f"Apex unloaded ({reason}) — VRAM released")
+        return True
+
+
+def _touch_model():
+    """Record that the model was just used, so the reaper can compute idleness."""
+    global _model_last_used
+    _model_last_used = time.monotonic()
+
+
+def _idle_unload_seconds() -> float:
+    try:
+        return max(0.0, float(CFG.get("model", {}).get("idle_unload_seconds", 60) or 0))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _model_reaper():
+    """
+    Free the Apex model from VRAM after a period of inactivity, mirroring
+    Superwhisper's autoUnloadModels. The next PTT press reloads it in the
+    background while the user is still speaking, so the wait is usually hidden.
+    """
+    idle_s = _idle_unload_seconds()
+    if idle_s <= 0:
+        log.info("Model idle-unload disabled — Apex stays in VRAM")
+        return
+    log.info(f"Model idle-unload: freeing Apex after {idle_s:.0f}s of inactivity")
+    tick = max(1.0, min(15.0, idle_s / 2))
+    while True:
+        time.sleep(tick)
+        try:
+            with state_lock:
+                is_idle = (state == "IDLE")
+            if not is_idle:
+                continue
+            with _model_lock:
+                if _model is not None and (time.monotonic() - _model_last_used) >= idle_s:
+                    _unload_model("idle")
+        except Exception as e:
+            log.debug(f"Model reaper error: {e}")
+
+
+# Load once at startup so the first dictation is instant; the reaper frees it
+# afterwards, and _load_model() brings it back on the next PTT press.
+_load_model()
+threading.Thread(target=_model_reaper, daemon=True).start()
 
 # ── hotwords (vocabulary hints) ───────────────────────────────────────────────
 _HOTWORDS_FILE = Path(__file__).parent / "hotwords.txt"
@@ -458,6 +535,9 @@ def start_recording():
         log.info(f"Recording → {path}")
     _media_pause()          # pause media so mic doesn't pick up speakers
     emit_state("RECORDING")
+    # If the model was freed while idle, reload it now — the user is still
+    # speaking, so the load overlaps the recording and is usually invisible.
+    threading.Thread(target=_load_model, daemon=True).start()
 
 
 def stop_and_transcribe():
@@ -498,7 +578,7 @@ def stop_and_transcribe():
         # beam_size=5 is required — beam_size=1 (greedy) causes infinite loops with this model.
         use_word_ts = actual_dur > 10.0
 
-        fw_segments, _ = model_.transcribe(
+        fw_segments, _ = _load_model().transcribe(
             audio,
             language=STT_LANG,
             task="transcribe",
@@ -604,6 +684,7 @@ def stop_and_transcribe():
                 os.unlink(path)
             except OSError:
                 pass
+        _touch_model()
         with state_lock:
             state = "IDLE"
         emit_state("IDLE")

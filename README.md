@@ -90,6 +90,14 @@ Measured footprint:
 Hindi cleanup is always rule-based (0 ms, no model). The LLM, when installed, is
 only ever used for pure-English text.
 
+### GPU backend
+
+Apex runs through `faster-whisper` / CTranslate2, which supports **CUDA** and
+**CPU** only — there is no Vulkan backend. On an NVIDIA GPU, CUDA is the fastest
+option anyway, so nothing is lost. Vulkan (as used by Superwhisper's `whisper.cpp`
+workers) would require switching the STT engine to `whisper.cpp` with a converted
+GGML model; that is a different trade-off and not needed here.
+
 ---
 
 ## Configuration
@@ -108,6 +116,9 @@ paste_delay = 0.15            # seconds to wait before paste keystroke
 [stt]
 language = "hi"               # "hi" (Hindi/Hinglish) or "en" (English)
 
+[model]
+idle_unload_seconds = 60      # free Apex from VRAM after N idle seconds (0 = keep loaded)
+
 [cleanup]
 language = "auto"             # auto | english | hinglish | off
 english_llm = false           # true = load Qwen2.5-1.5B for English (+1.6 GB RAM)
@@ -115,6 +126,18 @@ english_llm = false           # true = load Qwen2.5-1.5B for English (+1.6 GB RA
 [audio]
 min_duration = 0.5            # discard accidental short keypresses
 ```
+
+### Model memory (idle unload)
+
+Like Superwhisper's `autoUnloadModels`, the daemon can release the Apex model
+from VRAM when it is not in use:
+
+- after `idle_unload_seconds` of no dictation, the model is freed (~1.15 GB VRAM → ~80 MB)
+- the next PTT press reloads it **in the background while you are speaking**, so the ~0.8–1 s load is usually hidden
+- set `idle_unload_seconds = 0` to keep it resident permanently (fastest first press)
+- override per run with `daemon.py --idle-unload 0` or `--idle-unload 120`
+
+Measured on an RTX A1000 6 GB: 1074 MiB → 82 MiB idle, reload 0.8 s.
 
 ### Language modes
 
