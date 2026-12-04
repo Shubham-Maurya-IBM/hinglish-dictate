@@ -9,7 +9,7 @@ English  → LLM GGUF on GPU → rule-based fallback
 
 Model search order (first found wins):
   1. models/cleanup-llm/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf  ← best (986 MB, GPU, Hinglish-aware)
-  2. models/cleanup-llm/s1-mini-q4_k_m.gguf                 ← fallback (462 MB, English-only)
+  2. models/cleanup-llm/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf  ← Hinglish-aware cleanup LLM
   3. models/cleanup-llm/cleanup.gguf                        ← generic symlink fallback
   3. No GGUF → rule-based only
 """
@@ -218,12 +218,10 @@ _BEFORE_CONJ_HI = re.compile(
 )
 
 
-# ── LLM — Qwen2.5-1.5B (preferred) or S1-mini fallback ───────────────────────
+# ── LLM — Qwen2.5-1.5B ───────────────────────────────────────────────────────
 _MODEL_DIR = Path(__file__).parent / "models" / "cleanup-llm"
 
-QWEN_PATH    = _MODEL_DIR / "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-S1_MINI_PATH = _MODEL_DIR / "s1-mini-q4_k_m.gguf"
-GENERIC_PATH = _MODEL_DIR / "cleanup.gguf"
+QWEN_PATH = _MODEL_DIR / "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 
 # Qwen2.5-1.5B system prompt — Hinglish-aware, paragraph-capable, self-correction aware
 _QWEN_SYSTEM = (
@@ -248,24 +246,7 @@ _QWEN_SYSTEM = (
     "8. Output ONLY the reformatted transcript text. No commentary."
 )
 
-# S1-mini system prompt (English-only, purpose-built ASR cleanup)
-_S1_SYSTEM = (
-    "You are a text normalizer for speech-to-text transcripts. "
-    "The input begins with a control line specifying the styling, structure, and context settings; "
-    "clean the transcript to match those settings and output only the cleaned text."
-)
-
-# Generic fallback prompt
-_GENERIC_SYSTEM = (
-    "Tone: formal. Capitalize sentence starts and proper nouns, end every sentence with terminal punctuation. "
-    "Expand: gonna→going to, wanna→want to, don't→do not, can't→cannot, won't→will not. "
-    "No exclamation marks. Remove fillers: um, uh, hmm. "
-    "Remove 'like' and 'you know' when filler. Remove word repetitions. "
-    "Capitalize standalone 'I'. Output ONLY the finished text."
-)
-
-_llm        = None
-_llm_mode   = None   # "qwen", "s1mini", or "generic"
+_llm_mode   = None   # "qwen" or None
 _llm_tried  = False
 _llm_lock   = __import__('threading').Lock()
 
@@ -278,19 +259,10 @@ def _load_llm():
             return _llm, _llm_mode
         _llm_tried = True
 
-        # Pick best available model
+        # Load Qwen2.5-1.5B
         if QWEN_PATH.exists():
             model_path = QWEN_PATH
             mode = "qwen"
-        elif S1_MINI_PATH.exists():
-            model_path = S1_MINI_PATH
-            mode = "s1mini"
-        elif GENERIC_PATH.exists() and GENERIC_PATH.resolve() != S1_MINI_PATH:
-            model_path = GENERIC_PATH
-            mode = "generic"
-        elif GENERIC_PATH.exists():
-            model_path = GENERIC_PATH
-            mode = "s1mini"
         else:
             log.info("No cleanup LLM found — using rule-based for English")
             return None, None
@@ -352,12 +324,7 @@ def _english_llm(text: str) -> "str | None":
             log.warning("Cleanup LLM busy (lock held by stuck inference) — using rules")
             return None
         try:
-            if mode == "qwen":
-                return _run_qwen(llm, text)
-            elif mode == "s1mini":
-                return _run_s1mini(llm, text)
-            else:
-                return _run_generic(llm, text)
+            return _run_qwen(llm, text)
         except Exception as e:
             log.warning(f"Cleanup LLM inference failed: {e}")
             return None
@@ -412,67 +379,6 @@ def _run_qwen(llm, text: str) -> "str | None":
     return _validate(result, text)
 
 
-def _run_s1mini(llm, text: str) -> "str | None":
-    """
-    Call S1-mini via its direct Jinja2 handler with enable_thinking=False.
-
-    S1-mini uses a Qwen3-based chat template that supports enable_thinking in
-    its Jinja context. llama_cpp 0.3.38's create_chat_completion() doesn't
-    forward extra kwargs, but _chat_handlers["chat_template.default"] does.
-    """
-    import re as _re
-
-    handler = llm._chat_handlers.get("chat_template.default")
-    if handler is None:
-        return _run_generic(llm, text)
-
-    user_msg = "[Styling: formal] [Structure: prose] [Context: general]\n" + text
-    messages = [
-        {"role": "system", "content": _S1_SYSTEM},
-        {"role": "user",   "content": user_msg},
-    ]
-
-    resp = handler(
-        llama=llm,
-        messages=messages,
-        functions=None, function_call=None, tools=None, tool_choice=None,
-        temperature=0.0,
-        top_p=0.95, top_k=40, min_p=0.05,
-        max_tokens=min(len(text.split()) * 2 + 40, 400),
-        stop=["<|im_end|>", "<|im_start|>"],
-        enable_thinking=False,
-    )
-
-    result = resp["choices"][0]["message"]["content"]
-    result = _re.sub(r'<think>.*?</think>\s*', '', result, flags=_re.DOTALL)
-    result = result.strip().replace('\n', ' ')
-    result = _re.sub(r' {2,}', ' ', result).strip()
-
-    return _validate(result, text)
-
-
-def _run_generic(llm, text: str) -> "str | None":
-    """Call a generic GGUF (Qwen3-1.7B, etc.) with /no_think suffix."""
-    import re as _re
-
-    user_msg = text + " /no_think"
-    resp = llm.create_chat_completion(
-        messages=[
-            {"role": "system", "content": _GENERIC_SYSTEM},
-            {"role": "user",   "content": user_msg},
-        ],
-        max_tokens=min(len(text.split()) * 2 + 40, 600),
-        temperature=0.0,
-        repeat_penalty=1.05,
-        stop=["<|im_end|>", "<|eot_id|>", "<|end_of_text|>"],
-    )
-
-    result = resp["choices"][0]["message"]["content"]
-    result = _re.sub(r'<think>.*?</think>\s*', '', result, flags=_re.DOTALL)
-    result = result.strip().replace('\n', ' ')
-    result = _re.sub(r' {2,}', ' ', result).strip()
-
-    return _validate(result, text)
 
 
 def _validate(result: str, original: str) -> "str | None":
@@ -530,7 +436,7 @@ def clean(text: str, force_english: bool = False) -> str:
     Clean a raw ASR transcript.
 
     Hinglish / mixed  → rule-based with comma insertion (instant, 0 ms)
-    English           → S1-mini GGUF → rule-based fallback
+    English           → Qwen2.5-1.5B GGUF → rule-based fallback
     force_english     → skip language detection, use English path
     """
     if not text or not text.strip():

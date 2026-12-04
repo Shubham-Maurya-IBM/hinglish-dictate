@@ -222,60 +222,61 @@ info "This builds against your local compiler — avoids CUDA version mismatches
 success "Python packages installed"
 
 # =============================================================================
-# 4. DOWNLOAD WHISPER MODEL
+# 4. DOWNLOAD WHISPER MODEL (Apex CTranslate2)
 # =============================================================================
-step "Downloading Whisper model — VishalG4u/hinglish-whisper-roman ct2-int8 (~777 MB)"
+step "Downloading Whisper model — Oriserve/Whisper-Hindi2Hinglish-Apex ct2-int8 (~777 MB)"
 
-VISHAL_DIR="$MODEL_DIR/vishal-ct2-int8"
-mkdir -p "$VISHAL_DIR"
+APEX_CT2_DIR="$MODEL_DIR/apex-ct2"
+mkdir -p "$APEX_CT2_DIR"
 
-if [[ -f "$VISHAL_DIR/model.bin" ]]; then
-    success "hinglish-whisper-roman model already downloaded, skipping"
+if [[ -f "$APEX_CT2_DIR/model.bin" ]]; then
+    success "Apex ct2-int8 model already downloaded, skipping"
 else
     info "Downloading from HuggingFace (no account required, Apache 2.0 licence)"
     "$VPYTHON" - <<'PYEOF'
-import sys
-from huggingface_hub import hf_hub_download
+from huggingface_hub import snapshot_download
 from pathlib import Path
-import shutil, os
 
-target = Path.home() / ".local/share/hinglish-dictate/models/vishal-ct2-int8"
-target.mkdir(parents=True, exist_ok=True)
-
-files = [
-    "ct2-int8/config.json",
-    "ct2-int8/model.bin",
-    "ct2-int8/preprocessor_config.json",
-    "ct2-int8/tokenizer.json",
-    "ct2-int8/vocabulary.json",
-]
-for f in files:
-    print(f"  Downloading {f} …", flush=True)
-    path = hf_hub_download(
-        repo_id="VishalG4u/hinglish-whisper-roman",
-        filename=f,
-        local_dir="/tmp/hinglish-dl-vishal",
-    )
-    shutil.copy(path, target / Path(f).name)
-print("  Done.")
+dest = Path.home() / ".local/share/hinglish-dictate/models/apex"
+print(f"  Downloading Apex safetensors to {dest} …")
+snapshot_download(
+    repo_id="Oriserve/Whisper-Hindi2Hinglish-Apex",
+    local_dir=str(dest),
+    ignore_patterns=["*.msgpack", "flax_model*", "tf_model*", "rust_model*"],
+)
+print("  Converting to CTranslate2 int8_float16 …")
+import subprocess, sys
+ct2_dest = dest.parent / "apex-ct2"
+ct2_dest.mkdir(exist_ok=True)
+subprocess.run([
+    sys.executable, "-m", "ctranslate2.converters.transformers",
+    "--model", str(dest),
+    "--output_dir", str(ct2_dest),
+    "--quantization", "int8_float16",
+    "--force",
+], check=True)
+# Copy tokenizer files needed by faster-whisper
+import shutil
+for f in ["tokenizer.json", "vocab.json", "merges.txt",
+          "special_tokens_map.json", "added_tokens.json",
+          "tokenizer_config.json", "preprocessor_config.json"]:
+    src = dest / f
+    if src.exists():
+        shutil.copy(src, ct2_dest / f)
+# Clean up the large safetensors — only keep the ct2 version
+shutil.rmtree(dest, ignore_errors=True)
+print("  Done. apex-ct2 ready, original safetensors removed.")
 PYEOF
-    success "hinglish-whisper-roman model downloaded"
-fi
-
-# Also keep Apex as fallback (smaller download, skip if already present)
-mkdir -p "$APEX_DIR"
-if [[ -f "$APEX_DIR/model.safetensors" ]]; then
-    info "Apex fallback model already present, skipping"
+    success "Apex ct2-int8 model ready"
 fi
 
 # =============================================================================
-# 5. DOWNLOAD CLEANUP LLMs
+# 5. DOWNLOAD CLEANUP LLM
 # =============================================================================
 step "Downloading Qwen2.5-1.5B cleanup LLM — bartowski/Qwen2.5-1.5B-Instruct-GGUF (~986 MB)"
 
 mkdir -p "$LLM_DIR"
 QWEN_PATH="$LLM_DIR/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-S1_PATH="$LLM_DIR/s1-mini-q4_k_m.gguf"
 SYMLINK="$LLM_DIR/cleanup.gguf"
 
 if [[ -f "$QWEN_PATH" ]]; then
@@ -298,30 +299,6 @@ print("  Done.")
 PYEOF
     success "Qwen2.5-1.5B downloaded"
 fi
-
-# S1-mini: smaller English-only fallback — download if not already there
-if [[ -f "$S1_PATH" ]]; then
-    info "S1-mini already present (English fallback)"
-else
-    info "Downloading S1-mini fallback (~462 MB, English-only, used if Qwen absent)"
-    "$VPYTHON" - <<'PYEOF'
-from huggingface_hub import hf_hub_download
-from pathlib import Path
-
-dest = Path.home() / ".local/share/hinglish-dictate/models/cleanup-llm"
-print(f"  Downloading to {dest} …")
-hf_hub_download(
-    repo_id="superwhisper/s1-mini-GGUF",
-    filename="s1-mini-q4_k_m.gguf",
-    local_dir=str(dest),
-)
-print("  Done.")
-PYEOF
-    success "S1-mini downloaded"
-fi
-
-# Symlink so cleanup.py finds it
-ln -sf "$S1_PATH" "$SYMLINK" 2>/dev/null || true
 
 # =============================================================================
 # 6. INSTALL SOURCE FILES
