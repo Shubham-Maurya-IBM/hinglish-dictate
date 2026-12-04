@@ -9,6 +9,9 @@ Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
 Environment=YDOTOOL_SOCKET=%t/.ydotool_socket
+# CTranslate2 / faster-whisper needs these CUDA libs from the venv
+# (they are not installed system-wide, only inside the virtualenv)
+Environment=LD_LIBRARY_PATH=%h/.local/share/hinglish-dictate/venv/lib/python3.12/site-packages/nvidia/cublas/lib:%h/.local/share/hinglish-dictate/venv/lib/python3.12/site-packages/nvidia/cuda_runtime/lib:%h/.local/share/hinglish-dictate/venv/lib/python3.12/site-packages/nvidia/cu13/lib:%h/.local/share/hinglish-dictate/venv/lib/python3.12/site-packages/nvidia/cusparse/lib:%h/.local/share/hinglish-dictate/venv/lib/python3.12/site-packages/nvidia/cufft/lib
 # Pass Wayland/D-Bus session env so dbus-send works from the daemon
 PassEnvironment=WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
 TimeoutStartSec=120
