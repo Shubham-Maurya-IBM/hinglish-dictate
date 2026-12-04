@@ -57,8 +57,8 @@ chmod +x install.sh
 The installer will:
 1. Install system packages
 2. Create a Python 3.12 venv and install all Python packages
-3. Download the Whisper model (~1.6 GB) and Qwen2.5-1.5B cleanup LLM (~986 MB) from HuggingFace — plus S1-mini fallback (~462 MB)
-4. **Ask you which key to use** for push-to-talk (F9 recommended — Superwhisper's freed key; F10 default)
+3. Download the Whisper model and Qwen2.5-1.5B cleanup LLM from HuggingFace
+4. **Ask you which key to use** for push-to-talk (F10 default — leaves F9 free for Superwhisper)
 5. **Ask your paste preference** (Ctrl+V for most apps; Ctrl+Shift+V for terminals)
 6. Create `hotwords.txt` with example vocabulary hints
 7. Install and start the background service
@@ -71,9 +71,8 @@ The installer will:
 
 | Model | Size | Licence | Purpose |
 |---|---|---|---|
-| [`Oriserve/Whisper-Hindi2Hinglish-Apex`](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) | 1.6 GB | Apache 2.0 | Hindi speech → Hinglish text (Whisper large-v3-turbo fine-tune) |
-| [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) | 986 MB | Apache 2.0 | Transcript cleanup — punctuation, grammar, self-correction, paragraphs (GPU) |
-| [`superwhisper/s1-mini-GGUF`](https://huggingface.co/superwhisper/s1-mini-GGUF) | 462 MB | Apache 2.0 | Fallback cleanup if Qwen not present — English only |
+| [`Oriserve/Whisper-Hindi2Hinglish-Apex`](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) | 777 MB (ct2-int8) | Apache 2.0 | Hindi speech → Hinglish text (Whisper large-v3-turbo fine-tune) |
+| [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) | 986 MB | Apache 2.0 | English transcript cleanup — punctuation, grammar, self-correction, paragraphs (GPU) |
 
 All models are downloaded automatically by `install.sh`. No HuggingFace account needed.
 
@@ -85,7 +84,7 @@ After install, edit `~/.local/share/hinglish-dictate/config.toml`:
 
 ```toml
 [hotkey]
-key = "KEY_F9"            # KEY_F10, KEY_RIGHTCTRL, KEY_CAPSLOCK, etc.
+key = "KEY_F10"           # KEY_F9, KEY_RIGHTCTRL, KEY_CAPSLOCK, etc.
 
 [paste]
 method = "clipboard_paste"    # or "clipboard_only"
@@ -201,7 +200,7 @@ Log out and back in once. GNOME Shell extensions require a session restart to ac
 ## Architecture
 
 ```
-F9 held down
+F10 held down
      │
      ▼
 evdev (read /dev/input/*)  ──→  media pause (gdbus MPRIS)
@@ -209,7 +208,7 @@ evdev (read /dev/input/*)  ──→  media pause (gdbus MPRIS)
                                      │
                                 pw-record (PipeWire)
                                      │ audio to RAM temp file
-F9 released                          │
+F10 released                          │
      │                               │
      ▼                               ▼
 stop_and_transcribe() ◄────── wav bytes in memory

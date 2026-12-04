@@ -11,7 +11,8 @@ Paragraphs: silence gaps ≥ 1.5s in Whisper word timestamps → automatic \\n\\
 Privacy  : 100% local. Audio in RAM-backed /tmp/opencode, deleted before inference.
 Paste    : wl-copy to clipboard + Ctrl+Shift+V to paste in active window.
 
-Push-to-talk: hold F10 → recording starts; release F10 → transcribe.
+Push-to-talk: hold the configured hotkey (default F10) → recording starts;
+release it → transcribe.
   Reads /dev/input directly via evdev — works on Wayland, no GNOME shortcut needed.
   GNOME shortcut still exists as backup (sends RECORD/STOP via socket).
 
@@ -243,7 +244,7 @@ def _warmup_cleanup():
 # Start LLM warmup immediately after Whisper model loads (background thread)
 threading.Thread(target=_warmup_cleanup, daemon=True).start()
 
-# ── push-to-talk: F10 (or configured key) via evdev ──────────────────────────
+# ── push-to-talk: configured key via evdev ──────────────────────────────────
 try:
     PTT_KEY = _resolve_key(CFG["hotkey"]["key"])
     log.info(f"PTT key: {CFG['hotkey']['key']} (keycode {PTT_KEY})")
@@ -253,8 +254,8 @@ except Exception as e:
 
 def _watch_keyboard(device_path: str):
     """
-    Watch one keyboard device for F10 down/up.
-    Does NOT grab exclusively — F10 still reaches compositor normally.
+    Watch one keyboard device for the configured PTT key down/up.
+    Does NOT grab exclusively — the key still reaches the compositor normally.
     Auto-retries on disconnect (Bluetooth keyboards come and go).
     """
     import evdev
@@ -290,7 +291,7 @@ def _watch_keyboard(device_path: str):
 
 def _ptt_scanner():
     """
-    Continuously scan for keyboards with F10 and start a watcher thread for each.
+    Continuously scan for keyboards with the PTT key and start a watcher for each.
     Re-scans every 5 s so newly connected keyboards (Bluetooth) are picked up.
     """
     import evdev
@@ -325,7 +326,8 @@ def start_ptt_watchers():
         log.warning("PTT: evdev not available — push-to-talk disabled")
         return
     threading.Thread(target=_ptt_scanner, daemon=True).start()
-    log.info("PTT: scanner started (hold F10 to record, release to transcribe)")
+    _kname = CFG["hotkey"]["key"].replace("KEY_", "")
+    log.info(f"PTT: scanner started (hold {_kname} to record, release to transcribe)")
 
 
 def _get_mpris_players() -> list:
@@ -605,5 +607,5 @@ def run_server():
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGINT,  lambda *_: sys.exit(0))
-    start_ptt_watchers()   # F10 hold-to-record via evdev
+    start_ptt_watchers()   # hold-to-record via evdev
     run_server()           # socket server (also accepts RECORD/STOP commands)

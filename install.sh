@@ -16,8 +16,8 @@
 #   1. Checks system requirements
 #   2. Installs system packages (pw-record, wl-clipboard, ydotool, socat, etc.)
 #   3. Creates Python 3.12 venv and installs Python packages
-#   4. Downloads Whisper model (VishalG4u/hinglish-whisper-roman ct2-int8, ~777 MB)
-#   5. Downloads Qwen2.5-1.5B cleanup LLM (~986 MB)) + S1-mini fallback (~462 MB)
+#   4. Downloads Whisper model (Oriserve/Whisper-Hindi2Hinglish-Apex, converted to ct2-int8)
+#   5. Downloads Qwen2.5-1.5B cleanup LLM (~986 MB)
 #   6. Installs systemd user services
 #   7. Installs GNOME Shell extension (optional)
 #   8. Asks which key to bind for push-to-talk and writes config.toml
@@ -334,8 +334,8 @@ echo -e "${BOLD}  Choose your push-to-talk key${RESET}"
 echo "  This key starts recording when held and transcribes when released."
 echo
 echo "  Common choices:"
-echo "    1) F10          (default, works on most keyboards)"
-echo "    2) F9           (recommended — Superwhisper's freed key)"
+echo "    1) F10          (default — leaves F9 free for Superwhisper)"
+echo "    2) F9           (only if you do not use Superwhisper)"
 echo "    3) Right Ctrl   (great for push-to-talk)"
 echo "    4) Caps Lock    (repurpose an unused key)"
 echo "    5) F8"
