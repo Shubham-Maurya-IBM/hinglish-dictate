@@ -419,48 +419,53 @@ def stop_and_transcribe():
 
         # ── Transcribe locally on GPU ─────────────────────────────────────────
         PARA_SILENCE_S = 1.5   # seconds of silence → new paragraph
+        actual_dur = len(audio) / SAMPLE_RATE
 
         t0 = time.perf_counter()
-        # faster-whisper returns a generator of segments with word-level timestamps.
-        # Collect all words, then build paragraph-broken text from silence gaps.
+        # Use word timestamps only for long clips (>10s) where paragraph breaks matter.
+        # beam_size=5 is required — beam_size=1 (greedy) causes infinite loops with this model.
+        use_word_ts = actual_dur > 10.0
+
         fw_segments, _ = model_.transcribe(
             audio,
             language="hi",
             task="transcribe",
-            word_timestamps=True,
+            word_timestamps=use_word_ts,
             initial_prompt=_initial_prompt,
             beam_size=5,
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
         )
 
-        words = []  # list of (end_time, word_text)
-        for seg in fw_segments:
-            if seg.words:
-                for w in seg.words:
-                    words.append((w.end, w.word.strip()))
-            elif seg.text.strip():
-                # fallback: segment without word timestamps
-                words.append((seg.end, seg.text.strip()))
+        if use_word_ts:
+            words = []  # list of (end_time, word_text)
+            for seg in fw_segments:
+                if seg.words:
+                    for w in seg.words:
+                        words.append((w.end, w.word.strip()))
+                elif seg.text.strip():
+                    words.append((seg.end, seg.text.strip()))
 
-        if words:
-            # Build paragraph-broken text from silence gaps between words
-            parts_p = []
-            cur_words = []
-            prev_end = None
-            for end_t, word in words:
-                if word:
-                    if prev_end is not None and (end_t - prev_end) >= PARA_SILENCE_S:
-                        if cur_words:
-                            parts_p.append(" ".join(cur_words))
-                        cur_words = []
-                    cur_words.append(word)
-                    prev_end = end_t
-            if cur_words:
-                parts_p.append(" ".join(cur_words))
-            raw = "\n\n".join(p for p in parts_p if p)
+            if words:
+                parts_p = []
+                cur_words = []
+                prev_end = None
+                for end_t, word in words:
+                    if word:
+                        if prev_end is not None and (end_t - prev_end) >= PARA_SILENCE_S:
+                            if cur_words:
+                                parts_p.append(" ".join(cur_words))
+                            cur_words = []
+                        cur_words.append(word)
+                        prev_end = end_t
+                if cur_words:
+                    parts_p.append(" ".join(cur_words))
+                raw = "\n\n".join(p for p in parts_p if p)
+            else:
+                raw = ""
         else:
-            raw = ""
+            # Fast greedy path — just join segment text
+            raw = " ".join(s.text.strip() for s in fw_segments if s.text.strip())
 
         t_infer = time.perf_counter()
         log.info(f"Raw ({t_infer-t0:.2f}s): {raw!r}")
@@ -468,7 +473,6 @@ def stop_and_transcribe():
         # ── Filter silence / noise artefacts ─────────────────────────────────
         # Discard if audio is too short (accidental tap) or Whisper outputs noise tokens
         min_dur = float(CFG["audio"].get("min_duration", 0.5))
-        actual_dur = len(audio) / SAMPLE_RATE
         SILENCE_TOKENS = {"nan", ".", "..", "...", "uh", "um", "hmm", ""}
         raw_stripped = raw.strip().lower().strip(".")
         if actual_dur < min_dur:
