@@ -1,0 +1,45 @@
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+.eggs/
+
+# ── Virtual environment ───────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+.env/
+
+# ── Models (large binary files — download via install.sh) ─────────────────────
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# ── Runtime / logs ────────────────────────────────────────────────────────────
+daemon.log
+*.log
+*.sock
+.notif_id
+/tmp/
+
+# ── User config (generated during install; config.toml.example is tracked) ───
+config.toml
+
+# ── IDE / editor ──────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ── detect-secrets ────────────────────────────────────────────────────────────
+# .secrets.baseline IS committed — it's the audit record, not a secret itself

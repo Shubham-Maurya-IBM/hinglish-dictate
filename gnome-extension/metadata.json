@@ -1,0 +1,7 @@
+{
+  "uuid": "hinglish@hinglish.local",
+  "name": "Hinglish Dictation",
+  "description": "Shows a recording pill when Hinglish dictation is active. Works with hinglish-dictate.service.",
+  "shell-version": ["46", "47", "48", "49", "50", "51"],
+  "version-name": "1"
+}

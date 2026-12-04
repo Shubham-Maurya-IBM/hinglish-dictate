@@ -1,0 +1,75 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Hinglish Dictation — config.toml
+# ──────────────────────────────────────────────────────────────────────────────
+# Edit this file to customise the pipeline.
+# Restart the daemon after changes: systemctl --user restart hinglish-dictate
+# ──────────────────────────────────────────────────────────────────────────────
+
+[hotkey]
+# Key to hold for push-to-talk recording.
+# Use the KEY_* name from Linux evdev, or a plain integer keycode.
+# Common choices:
+#   KEY_F10       — F10 (default)
+#   KEY_F9        — F9
+#   KEY_F8        — F8
+#   KEY_RIGHTCTRL — Right Ctrl (great for push-to-talk)
+#   KEY_CAPSLOCK  — Caps Lock (repurpose it)
+#   KEY_GRAVE     — backtick / tilde key
+#
+# To find the keycode for any key, run:
+#   python3 -c "from evdev import ecodes; print(ecodes.ecodes.get('KEY_F10'))"
+# Or record a keypress:
+#   sudo evtest /dev/input/event3
+key = "KEY_F10"
+
+
+[paste]
+# How to insert transcribed text into the active window.
+#
+# "clipboard_paste" (default)
+#   Puts text in clipboard and sends a paste keystroke.
+#   Set paste_keys below to match your terminal/app.
+#
+# "clipboard_only"
+#   Only copies to clipboard. You paste manually with Ctrl+V / Ctrl+Shift+V.
+#   Use this if auto-paste misfires in your setup.
+#
+method = "clipboard_paste"
+
+# Keystroke(s) sent to paste the clipboard content.
+# Expressed as a list of ydotool key sequences (Linux keycodes):
+#   29  = Left Ctrl
+#   42  = Left Shift
+#   47  = v
+#
+# "ctrl_shift_v"  → [[29,42,47]]  — standard terminal paste (Kitty, GNOME Terminal, etc.)
+# "ctrl_v"        → [[29,47]]     — standard app paste (browsers, editors, etc.)
+# "both"          → [[29,42,47],[29,47]]  — tries both (may double-paste in terminals)
+#
+# Default is "ctrl_shift_v" which works for Kitty and most terminal emulators.
+# Change to "ctrl_v" if you mostly dictate into browsers, editors, or GTK apps.
+paste_keys = "ctrl_shift_v"
+
+# Delay (seconds) between transcription finishing and the paste keystroke.
+# Gives the window time to regain focus after you release the hotkey.
+# Increase if the first character of pasted text is sometimes missing.
+paste_delay = 0.15
+
+
+[audio]
+# Sample rate for recording (Hz). 16000 matches Whisper's training data.
+# Only change this if you have hardware that doesn't support 16000 Hz.
+sample_rate = 48000   # pw-record captures at 48000, daemon resamples to 16000
+
+# Minimum silence duration (seconds) below which a recording is discarded.
+# Prevents transcribing accidental short keypresses.
+min_duration = 0.5
+
+
+[cleanup]
+# Language-aware cleanup after transcription.
+# "auto"     — detect Hinglish vs English automatically (default)
+# "english"  — always treat output as English
+# "hinglish" — always treat output as Hinglish (rule-based, fastest)
+# "off"      — no cleanup, raw Whisper output
+language = "auto"

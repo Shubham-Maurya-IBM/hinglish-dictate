@@ -1,0 +1,38 @@
+repos:
+  # ── detect-secrets (IBM fork) ─────────────────────────────────────────────
+  - repo: https://github.com/ibm/detect-secrets
+    rev: f4b775c5c7adcebba29eb6d8bd3f641181ee4bfe
+    hooks:
+      - id: detect-secrets
+        name: Scan for secrets
+        args:
+          - --baseline
+          - .secrets.baseline
+        # Exclude binary blobs, lock files, and the baseline itself
+        exclude: >
+          (?x)^(
+            \.secrets\.baseline|
+            .*\.lock|
+            .*\.sum
+          )$
+
+  # ── Standard hygiene ─────────────────────────────────────────────────────
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-added-large-files
+        args: [--maxkb=500]       # catch accidental model file commits
+      - id: check-merge-conflict
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  # ── Python syntax check ───────────────────────────────────────────────────
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-ast
+        name: Python syntax check

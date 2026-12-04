@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""
+cleanup.py — Hinglish / English transcript cleanup.
+
+100% independent — no Superwhisper, no network, no external model required.
+
+Hinglish → rule-based (instant, 0 ms, correct script preservation)
+English  → S1-mini GGUF (purpose-built ASR cleanup, ~350 ms) → rule-based fallback
+
+Model search order (first found wins):
+  1. models/cleanup-llm/s1-mini-q4_k_m.gguf   ← recommended (462 MB, fastest, best quality)
+  2. models/cleanup-llm/cleanup.gguf           ← any other GGUF you drop in
+  3. No GGUF → rule-based only
+"""
+
+import re, logging
+from pathlib import Path
+
+log = logging.getLogger("hinglish.cleanup")
+
+# ── Hinglish / mixed-language detection ───────────────────────────────────────
+_HINDI = re.compile(
+    r'^('
+    # verbs / auxiliaries
+    r'hai|hain|hoon|tha|thi|ho|hoga|hogi|hoge|kar|karo|karna|karte|karti|'
+    r'gaya|gayi|gaye|gae|raha|rahi|rahe|lena|dena|rehna|aana|jaana|'
+    r'sakte|sakti|sakta|chahiye|chahie|'
+    # pronouns / determiners
+    r'main|maine|mainne|mujhe|mera|meri|mere|hum|humko|tumhara|aap|yah|yeh|woh|'
+    r'iska|iski|iske|unka|unki|inki|inhe|unhe|unko|'
+    # conjunctions / particles (unambiguous Hindi-only)
+    r'aur|lekin|kyunki|isliye|islie|toh|nahi|nahin|'
+    r'ki|ko|se|pe|ka|ke|'
+    # common Hinglish nouns / adjectives / adverbs
+    r'yaar|bhai|aaj|kal|abhi|zaroor|bilkul|theek|accha|sahi|galat|'
+    r'kya|kuch|sab|sabko|bahut|thoda|zyada|matlab|samajh|pata|bata|bol|'
+    r'log|cheez|chiz|waqt|kaam|kab|kyun|kaise|'
+    r'dekho|dekh|dekha|poora|poori|poore|'
+    r'agar|warna|phir|baad|ab|'
+    r'sabse|pahli|pahle|pehle|doosre|doosra|saath|'
+    r'pakad|maar|huya|hui|hua|hue'
+    r')$',
+    re.IGNORECASE
+)
+
+def _is_hinglish(text: str) -> bool:
+    """True if text has 2+ unambiguous Hindi/Hinglish tokens."""
+    words = [re.sub(r"[^a-z]", "", w.lower()) for w in text.split()]
+    return sum(1 for w in words if w and _HINDI.match(w)) >= 2
+
+
+# ── English contraction / reduction expansions ────────────────────────────────
+_EXPAND = [
+    (r"\b(we|they|you)\s+gonna\b",  r"\1 are going to"),  # context-aware
+    (r"\bgonna\b",                    "going to"),
+    (r"\bwanna\b",    "want to"),
+    (r"\bgotta\b",    "got to"),
+    (r"\blotta\b",    "lot of"),
+    (r"\bkinda\b",    "kind of"),
+    (r"\bsorta\b",    "sort of"),
+    (r"\bdon't\b",    "do not"),
+    (r"\bcan't\b",    "cannot"),
+    (r"\bwon't\b",    "will not"),
+    (r"\bdidn't\b",   "did not"),
+    (r"\bhasn't\b",   "has not"),
+    (r"\bhaven't\b",  "have not"),
+    (r"\bisn't\b",    "is not"),
+    (r"\baren't\b",   "are not"),
+    (r"\bwasn't\b",   "was not"),
+    (r"\bweren't\b",  "were not"),
+    (r"\bI'm\b",      "I am"),
+    (r"\bI've\b",     "I have"),
+    (r"\bI'll\b",     "I will"),
+    (r"\bI'd\b",      "I would"),
+    (r"\bwe're\b",    "we are"),
+    (r"\bwe've\b",    "we have"),
+    (r"\bwe'll\b",    "we will"),
+    (r"\bthey're\b",  "they are"),
+    (r"\bthey've\b",  "they have"),
+    (r"\bthey'll\b",  "they will"),
+    (r"\bit's\b",     "it is"),
+    (r"\bthat's\b",   "that is"),
+    (r"\bwhat's\b",   "what is"),
+    (r"\bthere's\b",  "there is"),
+    (r"\blet's\b",    "let us"),
+    (r"\byou're\b",   "you are"),
+    (r"\byou've\b",   "you have"),
+    (r"\byou'll\b",   "you will"),
+    (r"\bhe's\b",     "he is"),
+    (r"\bshe's\b",    "she is"),
+    # common spoken possessives lacking apostrophe
+    (r"\btodays\b",    "today's"),
+    (r"\btomorrows\b", "tomorrow's"),
+    (r"\byesterdays\b","yesterday's"),
+]
+_EXPAND_RE = [(re.compile(p, re.IGNORECASE), r) for p, r in _EXPAND]
+
+# Days and months — always capitalised
+_PROPER_NOUNS = re.compile(
+    r'\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+    r'january|february|march|april|may|june|july|august|september|'
+    r'october|november|december)\b',
+    re.IGNORECASE
+)
+
+# ── Shared filler / repetition patterns ───────────────────────────────────────
+_FILLERS_EN = re.compile(
+    r'\b(um+h?|uh+|hmm+|err+|'
+    r'like,?\s+you\s+know|you\s+know,?(?!\s+what\b)|'
+    r'i\s+mean,?|so,?\s+like|basically,?)\b[\s,]*',
+    re.IGNORECASE
+)
+_FILLERS_HI = re.compile(
+    r'\b(um+h?|uh+|hmm+|err+|'
+    r'like,?\s+you\s+know|you\s+know,?|'
+    r'i\s+mean,?|so,?\s+like|basically,?)\b[\s,]*',
+    re.IGNORECASE
+)
+_REPEATED  = re.compile(r'\b(\w+)(\s+\1){1,4}\b', re.IGNORECASE)
+_MULTI_SP  = re.compile(r' {2,}')
+_LEAD_JUNK = re.compile(r'^[\s,]+')
+
+# Comma before Hindi conjunctions
+_BEFORE_CONJ_HI = re.compile(
+    r'(?<![,;:.!?])\s+(aur|ya|lekin|par|toh|kyunki|isliye|islie)\s+',
+    re.IGNORECASE
+)
+
+
+# ── LLM — S1-mini (preferred) or any other GGUF ───────────────────────────────
+_MODEL_DIR = Path(__file__).parent / "models" / "cleanup-llm"
+
+# Preferred model: S1-mini — purpose-built ASR cleanup, 462 MB
+S1_MINI_PATH  = _MODEL_DIR / "s1-mini-q4_k_m.gguf"
+# Generic fallback: any GGUF dropped in as cleanup.gguf
+GENERIC_PATH  = _MODEL_DIR / "cleanup.gguf"
+
+# S1-mini system prompt (from README)
+_S1_SYSTEM = (
+    "You are a text normalizer for speech-to-text transcripts. "
+    "The input begins with a control line specifying the styling, structure, and context settings; "
+    "clean the transcript to match those settings and output only the cleaned text."
+)
+
+# Generic / Qwen3 system prompt (fallback for other GGUFs)
+_GENERIC_SYSTEM = (
+    "Tone: formal. Capitalize sentence starts and proper nouns, end every sentence with terminal punctuation. "
+    "Expand: gonna→going to, wanna→want to, don't→do not, can't→cannot, won't→will not. "
+    "No exclamation marks. Remove fillers: um, uh, hmm. "
+    "Remove 'like' and 'you know' when filler. Remove word repetitions. "
+    "Capitalize standalone 'I'. Output ONLY the finished text."
+)
+
+_llm        = None
+_llm_mode   = None   # "s1mini" or "generic"
+_llm_tried  = False
+_llm_lock   = __import__('threading').Lock()
+
+
+def _load_llm():
+    """Load the best available cleanup LLM. Returns (llm, mode) or (None, None)."""
+    global _llm, _llm_mode, _llm_tried
+    with _llm_lock:
+        if _llm_tried:
+            return _llm, _llm_mode
+        _llm_tried = True
+
+        # Pick model file
+        if S1_MINI_PATH.exists():
+            model_path = S1_MINI_PATH
+            mode = "s1mini"
+        elif GENERIC_PATH.exists() and not GENERIC_PATH.resolve() == S1_MINI_PATH:
+            model_path = GENERIC_PATH
+            mode = "generic"
+        elif GENERIC_PATH.exists():
+            # cleanup.gguf is a symlink to s1-mini — treat as s1mini
+            model_path = GENERIC_PATH
+            mode = "s1mini"
+        else:
+            log.info("No cleanup LLM found — using rule-based for English")
+            return None, None
+
+        try:
+            from llama_cpp import Llama
+            import logging as _lg
+            _lg.getLogger("llama_cpp").setLevel(_lg.ERROR)
+            _llm = Llama(
+                model_path=str(model_path),
+                n_ctx=2048,
+                n_gpu_layers=0,
+                n_threads=6,
+                verbose=False,
+                use_mmap=True,
+            )
+            _llm_mode = mode
+            log.info(f"Cleanup LLM loaded: {model_path.name} (mode={mode})")
+        except Exception as e:
+            log.warning(f"Cleanup LLM load failed: {e} — using rules")
+            _llm = None
+            _llm_mode = None
+        return _llm, _llm_mode
+
+
+def _english_llm(text: str) -> "str | None":
+    llm, mode = _load_llm()
+    if llm is None:
+        return None
+
+    with _llm_lock:
+        try:
+            if mode == "s1mini":
+                return _run_s1mini(llm, text)
+            else:
+                return _run_generic(llm, text)
+        except Exception as e:
+            log.warning(f"Cleanup LLM inference failed: {e}")
+            return None
+
+
+def _run_s1mini(llm, text: str) -> "str | None":
+    """
+    Call S1-mini via its direct Jinja2 handler with enable_thinking=False.
+
+    S1-mini uses a Qwen3-based chat template that supports enable_thinking in
+    its Jinja context. llama_cpp 0.3.38's create_chat_completion() doesn't
+    forward extra kwargs, but _chat_handlers["chat_template.default"] does.
+    """
+    import re as _re
+
+    handler = llm._chat_handlers.get("chat_template.default")
+    if handler is None:
+        # Fallback: use generic mode
+        return _run_generic(llm, text)
+
+    user_msg = "[Styling: formal] [Structure: prose] [Context: general]\n" + text
+    messages = [
+        {"role": "system", "content": _S1_SYSTEM},
+        {"role": "user",   "content": user_msg},
+    ]
+
+    resp = handler(
+        llama=llm,
+        messages=messages,
+        functions=None, function_call=None, tools=None, tool_choice=None,
+        temperature=0.0,
+        top_p=0.95, top_k=40, min_p=0.05,
+        max_tokens=min(len(text.split()) * 2 + 40, 400),
+        stop=["<|im_end|>", "<|im_start|>"],
+        enable_thinking=False,
+    )
+
+    result = resp["choices"][0]["message"]["content"]
+    result = _re.sub(r'<think>.*?</think>\s*', '', result, flags=_re.DOTALL)
+    result = result.strip().replace('\n', ' ')
+    result = _re.sub(r' {2,}', ' ', result).strip()
+
+    return _validate(result, text)
+
+
+def _run_generic(llm, text: str) -> "str | None":
+    """Call a generic GGUF (Qwen3-1.7B, etc.) with /no_think suffix."""
+    import re as _re
+
+    user_msg = text + " /no_think"
+    resp = llm.create_chat_completion(
+        messages=[
+            {"role": "system", "content": _GENERIC_SYSTEM},
+            {"role": "user",   "content": user_msg},
+        ],
+        max_tokens=min(len(text.split()) * 2 + 40, 600),
+        temperature=0.0,
+        repeat_penalty=1.05,
+        stop=["<|im_end|>", "<|eot_id|>", "<|end_of_text|>"],
+    )
+
+    result = resp["choices"][0]["message"]["content"]
+    result = _re.sub(r'<think>.*?</think>\s*', '', result, flags=_re.DOTALL)
+    result = result.strip().replace('\n', ' ')
+    result = _re.sub(r' {2,}', ' ', result).strip()
+
+    return _validate(result, text)
+
+
+def _validate(result: str, original: str) -> "str | None":
+    """Sanity-check LLM output; return None to trigger rule fallback."""
+    if not result:
+        return None
+    in_words  = len(original.split())
+    out_words = len(result.split())
+    # Too short or too long → reject
+    if out_words < max(2, in_words * 0.25):
+        return None
+    if out_words > in_words * 3 + 10:
+        return None
+    # Leaked system-prompt instructions → reject
+    if re.search(r'\b(output only|remove filler|capitalize sentence)\b', result, re.IGNORECASE):
+        return None
+    return result
+
+
+# ── Rule-based cleanup ────────────────────────────────────────────────────────
+def _english_rules(text: str) -> str:
+    """Full English cleanup: contraction expansion, fillers, capitalisation."""
+    for pat, rep in _EXPAND_RE:
+        text = pat.sub(rep, text)
+    text = _FILLERS_EN.sub(" ", text)
+    text = _LEAD_JUNK.sub("", text)
+    text = _REPEATED.sub(r"\1", text)
+    text = _PROPER_NOUNS.sub(lambda m: m.group(0).capitalize(), text)
+    text = re.sub(r'\bi\b', 'I', text)
+    text = _MULTI_SP.sub(" ", text).strip()
+    if text:
+        text = text[0].upper() + text[1:]
+    if text and text[-1] not in ".!?,;:":
+        text += "."
+    return text
+
+
+def _hinglish_rules(text: str) -> str:
+    """Hinglish cleanup: filler removal, repetitions, comma insertion."""
+    text = _FILLERS_HI.sub(" ", text)
+    text = _REPEATED.sub(r"\1", text)
+    text = _BEFORE_CONJ_HI.sub(lambda m: f", {m.group(1)} ", text)
+    text = _MULTI_SP.sub(" ", text).strip()
+    if text:
+        text = text[0].upper() + text[1:]
+    if text and text[-1] not in ".!?,;:":
+        text += "."
+    return text
+
+
+# ── Public API ────────────────────────────────────────────────────────────────
+def clean(text: str, force_english: bool = False) -> str:
+    """
+    Clean a raw ASR transcript.
+
+    Hinglish / mixed  → rule-based with comma insertion (instant, 0 ms)
+    English           → S1-mini GGUF → rule-based fallback
+    force_english     → skip language detection, use English path
+    """
+    if not text or not text.strip():
+        return text
+
+    hinglish = not force_english and _is_hinglish(text)
+
+    if hinglish:
+        log.debug("cleanup: hinglish rules")
+        return _hinglish_rules(text)
+
+    log.debug("cleanup: english")
+    result = _english_llm(text)
+    return result if result else _english_rules(text)
