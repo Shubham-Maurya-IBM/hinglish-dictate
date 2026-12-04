@@ -249,24 +249,30 @@ def _english_llm(text: str) -> "str | None":
     if llm is None:
         return None
 
-    # Run LLM in a thread with a scaled timeout so a slow inference never blocks
-    # paste forever. _llm_lock serialises calls to prevent concurrent requests.
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as _TE
 
     timeout = _llm_timeout(text)
 
     def _call():
-        with _llm_lock:
-            try:
-                if mode == "qwen":
-                    return _run_qwen(llm, text)
-                elif mode == "s1mini":
-                    return _run_s1mini(llm, text)
-                else:
-                    return _run_generic(llm, text)
-            except Exception as e:
-                log.warning(f"Cleanup LLM inference failed: {e}")
-                return None
+        # Non-blocking lock acquire with timeout.
+        # If a previous inference is still running (previous call timed out but
+        # the thread is stuck in llama.cpp), we do NOT block forever — we fall
+        # back to rules immediately so the user gets their text pasted promptly.
+        if not _llm_lock.acquire(timeout=timeout):
+            log.warning("Cleanup LLM busy (lock held by stuck inference) — using rules")
+            return None
+        try:
+            if mode == "qwen":
+                return _run_qwen(llm, text)
+            elif mode == "s1mini":
+                return _run_s1mini(llm, text)
+            else:
+                return _run_generic(llm, text)
+        except Exception as e:
+            log.warning(f"Cleanup LLM inference failed: {e}")
+            return None
+        finally:
+            _llm_lock.release()
 
     with ThreadPoolExecutor(max_workers=1) as ex:
         fut = ex.submit(_call)
