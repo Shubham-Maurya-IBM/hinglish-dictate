@@ -4,7 +4,8 @@ Description=ydotool daemon
 [Service]
 Type=simple
 Restart=on-failure
-ExecStart=/usr/bin/ydotoold
+ExecStart=/usr/bin/ydotoold --socket-path=%t/.ydotool_socket
+Environment=YDOTOOL_SOCKET=%t/.ydotool_socket
 
 [Install]
 WantedBy=default.target

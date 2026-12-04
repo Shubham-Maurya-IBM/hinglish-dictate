@@ -339,7 +339,7 @@ echo "  This key starts recording when held and transcribes when released."
 echo
 echo "  Common choices:"
 echo "    1) F10          (default, works on most keyboards)"
-echo "    2) F9"
+echo "    2) F9           (recommended — Superwhisper's freed key)"
 echo "    3) Right Ctrl   (great for push-to-talk)"
 echo "    4) Caps Lock    (repurpose an unused key)"
 echo "    5) F8"
@@ -370,8 +370,8 @@ echo -e "${BOLD}  Choose paste method${RESET}"
 echo "  After transcription the text is always copied to clipboard."
 echo "  Auto-paste sends a keyboard shortcut to paste it immediately."
 echo
-echo "  1) Terminal paste    Ctrl+Shift+V  (Kitty, GNOME Terminal, Alacritty)"
-echo "  2) App paste         Ctrl+V        (browsers, editors, GTK apps)"
+echo "  1) Ctrl+Shift+V  — terminals (Kitty, GNOME Terminal, etc.) (default)"
+echo "  2) Ctrl+V        — browsers, editors, Slack (most apps)"
 echo "  3) Clipboard only                  (paste manually with Ctrl+V)"
 echo
 
@@ -428,6 +428,17 @@ success "Installed hinglish-dictate.service"
 # ydotoold.service
 cp "$REPO_DIR/systemd/ydotoold.service" "$SYSTEMD_DIR/ydotoold.service"
 success "Installed ydotoold.service"
+
+# Export YDOTOOL_SOCKET for interactive shells
+SOCK_LINE='export YDOTOOL_SOCKET="$XDG_RUNTIME_DIR/.ydotool_socket"'
+for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshrc"; do
+    if [[ -f "$rc" ]] && ! grep -q "YDOTOOL_SOCKET" "$rc"; then
+        echo "" >> "$rc"
+        echo "# hinglish-dictate: ydotool socket" >> "$rc"
+        echo "$SOCK_LINE" >> "$rc"
+        info "Added YDOTOOL_SOCKET to $rc"
+    fi
+done
 
 # toggle script (fallback / manual use)
 mkdir -p "$BIN_DIR"
