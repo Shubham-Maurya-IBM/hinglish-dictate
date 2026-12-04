@@ -138,9 +138,7 @@ install_packages_fedora() {
         wl-clipboard            # wl-copy / wl-paste
         ydotool                 # keyboard simulation via uinput
         socat                   # socket communication
-        gcc gcc-c++ cmake       # llama-cpp-python build deps
-        libsndfile-devel        # soundfile C lib
-        portaudio-devel         # audio
+        gcc gcc-c++             # llama-cpp-python build deps
         git
     )
     info "dnf install ${pkgs[*]}"
@@ -154,8 +152,7 @@ install_packages_ubuntu_debian() {
         wl-clipboard           # wl-copy
         ydotool
         socat
-        build-essential cmake  # llama-cpp-python build deps
-        libsndfile1-dev
+        build-essential        # llama-cpp-python build deps
         git
     )
     info "apt-get install ${pkgs[*]}"
@@ -171,7 +168,7 @@ case "$DISTRO" in
     *)
         warn "Unknown distro '$DISTRO' — skipping system package install."
         warn "Please ensure these are installed: python3.12, pw-record, wl-clipboard,"
-        warn "  ydotool, socat, gcc, g++, cmake, libsndfile-dev, git" ;;
+        warn "  ydotool, socat, gcc, g++, git" ;;
 esac
 
 # Add user to input group
