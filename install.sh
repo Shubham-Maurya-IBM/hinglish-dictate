@@ -17,7 +17,7 @@
 #   2. Installs system packages (pw-record, wl-clipboard, ydotool, socat, etc.)
 #   3. Creates Python 3.12 venv and installs Python packages
 #   4. Downloads Whisper model (VishalG4u/hinglish-whisper-roman ct2-int8, ~777 MB)
-#   5. Downloads Qwen2.5-3B cleanup LLM (~1.84 GB)) + S1-mini fallback (~462 MB)
+#   5. Downloads Qwen2.5-1.5B cleanup LLM (~986 MB)) + S1-mini fallback (~462 MB)
 #   6. Installs systemd user services
 #   7. Installs GNOME Shell extension (optional)
 #   8. Asks which key to bind for push-to-talk and writes config.toml
@@ -273,14 +273,14 @@ fi
 # =============================================================================
 # 5. DOWNLOAD CLEANUP LLM
 # =============================================================================
-step "Downloading Qwen2.5-3B cleanup LLM (~1.84 GB))"
+step "Downloading Qwen2.5-1.5B cleanup LLM (~986 MB))"
 
 mkdir -p "$LLM_DIR"
-QWEN_PATH="$LLM_DIR/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+QWEN_PATH="$LLM_DIR/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 SYMLINK="$LLM_DIR/cleanup.gguf"
 
 if [[ -f "$QWEN_PATH" ]]; then
-    success "Qwen2.5-3B already downloaded, skipping"
+    success "Qwen2.5-1.5B already downloaded, skipping"
 else
     info "Downloading Qwen2.5-1.5B-Instruct Q4_K_M (Hinglish-aware, runs on GPU)"
     info "Apache 2.0 licence — public model"
@@ -291,13 +291,13 @@ from pathlib import Path
 dest = Path.home() / ".local/share/hinglish-dictate/models/cleanup-llm"
 print(f"  Downloading to {dest} …")
 hf_hub_download(
-    repo_id="bartowski/Qwen2.5-3B-Instruct-GGUF",
-    filename="Qwen2.5-3B-Instruct-Q4_K_M.gguf",
+    repo_id="bartowski/Qwen2.5-1.5B-Instruct-GGUF",
+    filename="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
     local_dir=str(dest),
 )
 print("  Done.")
 PYEOF
-    success "Qwen2.5-3B downloaded"
+    success "Qwen2.5-1.5B downloaded"
 fi
 
 # =============================================================================
