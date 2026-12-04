@@ -53,7 +53,8 @@ def _load_config():
         "hotkey":  {"key": "KEY_F10"},
         "paste":   {"method": "clipboard_paste", "paste_keys": "ctrl_shift_v", "paste_delay": 0.15},
         "audio":   {"sample_rate": 48000, "min_duration": 0.5},
-        "cleanup": {"language": "auto"},
+        "stt":     {"language": "hi"},
+        "cleanup": {"language": "auto", "english_llm": False},
     }
     if not _CONFIG_FILE.exists():
         return cfg
@@ -95,6 +96,48 @@ def _load_config():
 
 CFG = _load_config()
 
+# ── command-line overrides ────────────────────────────────────────────────────
+# Parsed before anything starts (including the cleanup warm-up thread) so that
+# `daemon.py --english`, `--hindi`, etc. take effect for the whole process.
+# Resolution order for every option: CLI flag > env var > config.toml > default.
+_CLI = {}
+
+def _parse_cli():
+    import argparse
+    p = argparse.ArgumentParser(
+        prog="daemon.py",
+        description="Hinglish dictation daemon (hold the PTT key to record).",
+        epilog=(
+            "Everything below can also be set in config.toml, and the cleanup "
+            "options also accept env vars HINGLISH_ENGLISH_LLM / HINGLISH_LANGUAGE."
+        ),
+    )
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--english", dest="english_llm", action="store_true",
+                   help="load the English cleanup LLM (Qwen2.5-1.5B, ~1.6 GB RAM)")
+    g.add_argument("--hindi", dest="english_llm", action="store_false",
+                   help="Hindi-focused: never load the English LLM (default)")
+    p.set_defaults(english_llm=None)
+    p.add_argument("--cleanup-language", dest="language", metavar="MODE",
+                   choices=["auto", "english", "hinglish", "off"],
+                   help="cleanup routing: auto (detect), english, hinglish, off")
+    p.add_argument("--stt-language", metavar="CODE",
+                   help="speech-recognition language code (default: hi)")
+    return p.parse_args()
+
+def _apply_cli(args):
+    if args.english_llm is not None:
+        _CLI["english_llm"] = args.english_llm
+        CFG["cleanup"]["english_llm"] = args.english_llm
+    if args.language:
+        _CLI["language"] = args.language
+        CFG["cleanup"]["language"] = args.language
+    if args.stt_language:
+        CFG["stt"]["language"] = args.stt_language
+
+if __name__ == "__main__":
+    _apply_cli(_parse_cli())
+
 # Resolve hotkey: accept "KEY_F10" name or plain integer
 def _resolve_key(key_spec) -> int:
     if isinstance(key_spec, int):
@@ -118,6 +161,9 @@ DAEMON_SOCKET = "/tmp/hinglish-dictate.sock"
 LOG_FILE      = Path(__file__).parent / "daemon.log"
 SAMPLE_RATE   = 16000
 LANG          = "en"
+# STT language: "hi" keeps the Apex model on Hindi/Hinglish (default).
+# Set [stt] language or --stt-language to use it for another language.
+STT_LANG      = str(CFG.get("stt", {}).get("language", "hi"))
 TASK          = "transcribe"
 DBUS_PATH     = "/com/hinglish/Dictation"
 DBUS_IFACE    = "com.hinglish.Dictation"
@@ -223,6 +269,12 @@ def _get_cleanup():
     )
     _cleanup_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(_cleanup_mod)
+    # Forward CLI overrides (None means "use config.toml")
+    try:
+        _cleanup_mod.configure(english_llm=_CLI.get("english_llm"),
+                               language=_CLI.get("language"))
+    except Exception as e:
+        log.debug(f"Could not apply cleanup overrides: {e}")
     return _cleanup_mod
 
 def run_cleanup(text: str) -> str:
@@ -448,7 +500,7 @@ def stop_and_transcribe():
 
         fw_segments, _ = model_.transcribe(
             audio,
-            language="hi",
+            language=STT_LANG,
             task="transcribe",
             word_timestamps=use_word_ts,
             initial_prompt=_initial_prompt,
@@ -625,5 +677,8 @@ def run_server():
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGINT,  lambda *_: sys.exit(0))
+    log.info(f"STT language: {STT_LANG} | cleanup: "
+             f"{CFG['cleanup'].get('language', 'auto')} | "
+             f"English LLM: {'on' if CFG['cleanup'].get('english_llm') else 'off'}")
     start_ptt_watchers()   # hold-to-record via evdev
     run_server()           # socket server (also accepts RECORD/STOP commands)

@@ -271,22 +271,36 @@ PYEOF
 fi
 
 # =============================================================================
-# 5. OPTIONAL ENGLISH CLEANUP LLM
+# 5. LANGUAGE SUPPORT
 # =============================================================================
 echo
-echo -e "${BOLD}  English post-processing (optional)${RESET}"
-echo "  This tool is built for Hindi/Hinglish dictation. Hindi cleanup is always"
-echo "  rule-based and costs nothing extra."
+echo -e "${BOLD}  Which languages should the local model handle?${RESET}"
 echo
-echo "  English cleanup can use the Qwen2.5-1.5B LLM for better grammar, but it"
-echo "  costs ~941 MB on disk and ~1.6 GB of RAM."
+echo "  1) Hindi / Hinglish only          (default, leanest)"
+echo "     • Apex Whisper model only — 783 MB disk, ~1.15 GB VRAM, ~0.4 GB RAM"
+echo "     • English words inside Hinglish still work; cleanup is rule-based"
+echo "     • Best if you dictate English with another app (e.g. Superwhisper)"
 echo
-echo "  If you already dictate English with another app (Superwhisper, macOS"
-echo "  dictation, etc.), answer No — this tool stays Hindi-only and lean."
+echo "  2) Hindi + English                (both)"
+echo "     • adds the Qwen2.5-1.5B cleanup LLM for English grammar"
+echo "     • +941 MB disk, +~1.6 GB RAM (English is polished, Hindi untouched)"
 echo
-read -r -p "  Install the English cleanup LLM? [y/N]: " want_english
-if [[ "${want_english:-n}" =~ ^[Yy]$ ]]; then
-    ENGLISH_LLM="true"
+echo "  3) English only"
+echo "     • same models as option 2, but Whisper is told the audio is English"
+echo "     • Superwhisper usually transcribes English better — pick this only"
+echo "       if you want everything in one tool"
+echo
+read -r -p "  Your choice [1]: " lang_choice
+lang_choice="${lang_choice:-1}"
+
+case "$lang_choice" in
+    2)     ENGLISH_LLM="true";  STT_LANG="hi" ;;
+    3)     ENGLISH_LLM="true";  STT_LANG="en" ;;
+    1|"")  ENGLISH_LLM="false"; STT_LANG="hi" ;;
+    *)     ENGLISH_LLM="false"; STT_LANG="hi" ;;
+esac
+
+if [[ "$ENGLISH_LLM" == "true" ]]; then
     step "Downloading Qwen2.5-1.5B English cleanup LLM (~941 MB)"
 
     mkdir -p "$LLM_DIR"
@@ -313,9 +327,9 @@ PYEOF
         success "Qwen2.5-1.5B downloaded"
     fi
 else
-    ENGLISH_LLM="false"
     success "English LLM skipped — Hindi/Hinglish only (English cleanup uses rules)"
 fi
+info "Language mode: STT=$STT_LANG, English LLM=$ENGLISH_LLM"
 
 # =============================================================================
 # 6. INSTALL SOURCE FILES
@@ -405,6 +419,7 @@ if [[ -f "$REPO_DIR/config.toml.example" ]]; then
         -e "s|key = \"KEY_F10\"|key = \"$HOTKEY\"|" \
         -e "s|paste_keys = \"ctrl_shift_v\"|paste_keys = \"$PASTE_KEYS\"|" \
         -e "s|method = \"clipboard_paste\"|method = \"$PASTE_METHOD\"|" \
+        -e "s|language = \"hi\"|language = \"$STT_LANG\"|" \
         -e "s|english_llm = false|english_llm = ${ENGLISH_LLM:-false}|" \
         "$REPO_DIR/config.toml.example" > "$CONFIG_FILE"
 else
@@ -421,6 +436,9 @@ paste_delay = 0.15
 [audio]
 sample_rate = 48000
 min_duration = 0.5
+
+[stt]
+language = "$STT_LANG"
 
 [cleanup]
 language = "auto"

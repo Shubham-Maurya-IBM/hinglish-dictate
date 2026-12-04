@@ -3,6 +3,18 @@
 # ──────────────────────────────────────────────────────────────────────────────
 # Edit this file to customise the pipeline.
 # Restart the daemon after changes: systemctl --user restart hinglish-dictate
+#
+# Language modes (all configurable here, by env var, or by start-up flag):
+#   Hindi only    [stt] language="hi", [cleanup] english_llm=false   ← default
+#   Hindi+English [stt] language="hi", [cleanup] english_llm=true
+#   English       [stt] language="en", [cleanup] english_llm=true
+#
+# Start-up flags override this file:
+#   daemon.py --hindi            # never load the English LLM
+#   daemon.py --english          # load the English LLM
+#   daemon.py --cleanup-language auto|english|hinglish|off
+#   daemon.py --stt-language hi|en|…
+# Environment variables: HINGLISH_ENGLISH_LLM=1, HINGLISH_LANGUAGE=english
 # ──────────────────────────────────────────────────────────────────────────────
 
 [hotkey]
@@ -64,6 +76,15 @@ sample_rate = 48000   # pw-record captures at 48000, daemon resamples to 16000
 # Minimum silence duration (seconds) below which a recording is discarded.
 # Prevents transcribing accidental short keypresses.
 min_duration = 0.5
+
+
+[stt]
+# Speech-recognition language passed to Whisper.
+#   "hi" (default) — Hindi/Hinglish. The Apex model is built for this and
+#                    already handles English words spoken inside Hinglish.
+#   "en"           — treat the audio as English (use if you want the local
+#                    model for English; Superwhisper is usually better).
+language = "hi"
 
 
 [cleanup]

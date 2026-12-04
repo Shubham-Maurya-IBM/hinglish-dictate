@@ -57,11 +57,12 @@ chmod +x install.sh
 The installer will:
 1. Install system packages
 2. Create a Python 3.12 venv and install all Python packages
-3. Download the Whisper model from HuggingFace (and *optionally* the English cleanup LLM — see below)
-4. **Ask you which key to use** for push-to-talk (F10 default — leaves F9 free for Superwhisper)
-5. **Ask your paste preference** (Ctrl+V for most apps; Ctrl+Shift+V for terminals)
-6. Create `hotwords.txt` with example vocabulary hints
-7. Install and start the background service
+3. Download the Whisper model from HuggingFace
+4. **Ask which languages to support** — Hindi/Hinglish only (default), Hindi + English (both), or English only
+5. **Ask you which key to use** for push-to-talk (F10 default — leaves F9 free for Superwhisper)
+6. **Ask your paste preference** (Ctrl+V for most apps; Ctrl+Shift+V for terminals)
+7. Create `hotwords.txt` with example vocabulary hints
+8. Install and start the background service
 
 > **macOS only — first run:** Log out and back in after granting Accessibility permission for full functionality.
 
@@ -74,20 +75,20 @@ The installer will:
 | [`Oriserve/Whisper-Hindi2Hinglish-Apex`](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex) | 777 MB (ct2-int8) | Apache 2.0 | Hindi speech → Hinglish text (Whisper large-v3-turbo fine-tune) |
 | [`bartowski/Qwen2.5-1.5B-Instruct-GGUF`](https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF) | 941 MB | Apache 2.0 | **Optional** English cleanup — grammar, self-correction, paragraphs (~1.6 GB RAM). Not needed if another app handles English |
 
-The Whisper model is always installed. The Qwen cleanup LLM is **optional**: the
-installer asks whether you want English post-processing. Say **no** if you dictate
-English with another app (e.g. Superwhisper) — the tool then stays Hindi/Hinglish
-only, uses ~2.1 GB less RAM, and never loads a second model.
+The Whisper model is always installed and handles both Hindi and English words.
+The Qwen cleanup LLM is **optional**: it polishes pure-English output and is not
+needed for Hindi/Hinglish (which is cleaned by rules in 0 ms). The installer
+asks which languages you want and only downloads what that choice needs.
 
 Measured footprint:
 
-| Setup | VRAM | RAM |
-|---|---|---|
-| Hindi-only (default) | ~1.15 GB | ~0.37 GB |
-| Hindi + English LLM | ~1.15 GB | ~2.5 GB |
+| Mode | Disk | VRAM | RAM |
+|---|---|---|---|
+| Hindi/Hinglish only (default) | 783 MB | ~1.15 GB | ~0.37 GB |
+| Hindi + English | 1.7 GB | ~1.15 GB | ~2.5 GB |
 
-Hindi cleanup is always rule-based (0 ms, no model). The LLM is only ever used
-for pure-English text.
+Hindi cleanup is always rule-based (0 ms, no model). The LLM, when installed, is
+only ever used for pure-English text.
 
 ---
 
@@ -104,18 +105,55 @@ method = "clipboard_paste"    # or "clipboard_only"
 paste_keys = "ctrl_v"         # "ctrl_shift_v" for terminals (Kitty, GNOME Terminal)
 paste_delay = 0.15            # seconds to wait before paste keystroke
 
+[stt]
+language = "hi"               # "hi" (Hindi/Hinglish) or "en" (English)
+
 [cleanup]
 language = "auto"             # auto | english | hinglish | off
 english_llm = false           # true = load Qwen2.5-1.5B for English (+1.6 GB RAM)
 
 [audio]
 min_duration = 0.5            # discard accidental short keypresses
-
-[cleanup]
-language = "auto"             # "auto" | "hinglish" | "english" | "off"
 ```
 
-Apply changes:
+### Language modes
+
+Everything is configurable, and the same choice can be made at install time, in
+`config.toml`, with an environment variable, or with a start-up flag
+(flag > env > config > default).
+
+| Mode | `[stt] language` | `[cleanup] english_llm` | What you get |
+|---|---|---|---|
+| Hindi / Hinglish only | `"hi"` | `false` | Hindi/Hinglish transcription, rule cleanup, leanest |
+| Hindi + English | `"hi"` | `true` | Hindi/Hinglish plus LLM-polished English |
+| English only | `"en"` | `true` | Treat audio as English |
+
+Start-up flags (override `config.toml` for that run):
+
+```bash
+daemon.py --hindi                          # never load the English LLM
+daemon.py --english                        # load the English LLM
+daemon.py --cleanup-language english       # auto | english | hinglish | off
+daemon.py --stt-language en                # force STT language
+```
+
+Environment variables (useful with systemd):
+
+```bash
+HINGLISH_ENGLISH_LLM=1     # 1/true/yes or 0/false/no
+HINGLISH_LANGUAGE=english  # auto | english | hinglish | off
+```
+
+To enable English in the background service, add to the `[Service]` section of
+`~/.config/systemd/user/hinglish-dictate.service`:
+
+```ini
+Environment=HINGLISH_ENGLISH_LLM=1
+```
+
+then `systemctl --user daemon-reload && systemctl --user restart hinglish-dictate`.
+
+Apply config changes:
 
 ```bash
 systemctl --user restart hinglish-dictate

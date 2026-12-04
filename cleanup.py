@@ -12,7 +12,7 @@ Model search order (first found wins):
   3. No GGUF → rule-based only
 """
 
-import re, logging
+import os, re, logging
 from pathlib import Path
 
 log = logging.getLogger("hinglish.cleanup")
@@ -264,23 +264,77 @@ _llm_lock   = __import__('threading').Lock()
 
 _CONFIG_PATH = Path(__file__).parent / "config.toml"
 
+# Process-level overrides set by daemon.py from command-line flags.
+# None = defer to the environment, then config.toml, then the default.
+_override_english_llm = None
+_override_language = None
 
-def english_llm_enabled() -> bool:
-    """
-    True only if config.toml has [cleanup] english_llm = true.
 
-    Default is False: the local model is used for Hindi/Hinglish, where cleanup
-    is rule-based anyway. English cleanup (Qwen2.5-1.5B) is opt-in because it
-    costs ~1.6 GB RAM, and most users pair this tool with an English-first
-    dictation app such as Superwhisper.
+def configure(english_llm=None, language=None):
     """
+    Apply runtime overrides (used by daemon.py for --english / --hindi flags).
+
+    english_llm : True/False to force the English LLM on/off, None to use config
+    language    : "auto" | "english" | "hinglish" | "off", None to use config
+    """
+    global _override_english_llm, _override_language
+    if english_llm is not None:
+        _override_english_llm = bool(english_llm)
+    if language is not None:
+        _override_language = str(language).strip().lower()
+
+
+def _read_config() -> dict:
     try:
         import tomllib
         with open(_CONFIG_PATH, "rb") as f:
-            cfg = tomllib.load(f)
-        return bool(cfg.get("cleanup", {}).get("english_llm", False))
+            return tomllib.load(f)
     except Exception:
+        return {}
+
+
+def english_llm_enabled() -> bool:
+    """
+    Whether the English cleanup LLM (Qwen2.5-1.5B) should be loaded.
+
+    Resolution order (first match wins):
+      1. configure(english_llm=...) — a start-up flag
+      2. HINGLISH_ENGLISH_LLM env var (1/true/yes or 0/false/no)
+      3. [cleanup] english_llm in config.toml
+      4. default: False
+
+    Default is False because Hindi/Hinglish cleanup is rule-based anyway, and
+    English dictation is usually handled by a dedicated app (Superwhisper).
+    English users can opt in at install time, in config.toml, or per-run with
+    `daemon.py --english`.
+    """
+    if _override_english_llm is not None:
+        return _override_english_llm
+
+    env = os.environ.get("HINGLISH_ENGLISH_LLM", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
         return False
+
+    return bool(_read_config().get("cleanup", {}).get("english_llm", False))
+
+
+def language_mode() -> str:
+    """
+    Cleanup language mode: "auto" | "english" | "hinglish" | "off".
+
+    Resolution order: configure() → HINGLISH_LANGUAGE → config.toml → "auto".
+    """
+    if _override_language is not None:
+        return _override_language
+
+    env = os.environ.get("HINGLISH_LANGUAGE", "").strip().lower()
+    if env in ("auto", "english", "hinglish", "off"):
+        return env
+
+    mode = str(_read_config().get("cleanup", {}).get("language", "auto")).strip().lower()
+    return mode if mode in ("auto", "english", "hinglish", "off") else "auto"
 
 
 def _load_llm():
@@ -292,7 +346,7 @@ def _load_llm():
         _llm_tried = True
 
         if not english_llm_enabled():
-            log.info("English cleanup LLM disabled (cleanup.english_llm = false) — rules only")
+            log.info("English cleanup LLM disabled — rules only")
             return None, None
 
         # Load Qwen2.5-1.5B
@@ -300,7 +354,9 @@ def _load_llm():
             model_path = QWEN_PATH
             mode = "qwen"
         else:
-            log.info("No cleanup LLM found — using rule-based for English")
+            log.info("No English cleanup LLM found at models/cleanup-llm — using "
+                     "rule-based English. Re-run install.sh and choose "
+                     "'Hindi + English', or set [cleanup] english_llm = false.")
             return None, None
 
         try:
@@ -488,21 +544,28 @@ def clean(text: str, force_english: bool = False) -> str:
     text = _apply_symbols(text)
 
     has_paragraphs = "\n\n" in text
-    is_hinglish = _is_hinglish(text)
+    mode = language_mode()
 
-    # Hinglish → rules only (instant, 0ms).
-    # Qwen is a translation model at heart — it always converts Hindi words to English
-    # regardless of prompting. Rules preserve Hindi words exactly and are instant.
-    if is_hinglish:
-        log.debug("cleanup: hinglish rules")
+    # Cleanup disabled — return the raw transcript untouched.
+    if mode == "off":
+        return text
+
+    def _rules():
         if has_paragraphs:
             paras = text.split("\n\n")
             return "\n\n".join(_hinglish_rules(p) for p in paras if p.strip())
         return _hinglish_rules(text)
 
-    # Pure English → Qwen LLM for grammar, self-correction, filler removal.
-    # Rule-based fallback if LLM times out or fails.
-    log.debug("cleanup: qwen (english)")
+    # Hinglish (detected or forced) → rules only (instant, 0 ms).
+    # Qwen is a translation model at heart — it always converts Hindi words to
+    # English regardless of prompting. Rules preserve Hindi words exactly.
+    if mode == "hinglish" or (mode == "auto" and _is_hinglish(text)):
+        log.debug("cleanup: hinglish rules")
+        return _rules()
+
+    # English (forced or auto-detected as pure English) → optional Qwen LLM.
+    # When the LLM is disabled, _english_llm() returns None and we use rules.
+    log.debug("cleanup: english (llm=%s)", english_llm_enabled())
     result = _english_llm(text)
     if result:
         result = result[0].upper() + result[1:]
@@ -511,7 +574,7 @@ def clean(text: str, force_english: bool = False) -> str:
             result = _english_rules(result)
         return result
 
-    # Rule-based fallback
+    # Rule-based English fallback
     log.debug("cleanup: english rules fallback")
     if has_paragraphs:
         paras = text.split("\n\n")
