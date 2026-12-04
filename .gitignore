@@ -33,6 +33,9 @@ daemon.log
 # ── User config (generated during install; config.toml.example is tracked) ───
 config.toml
 
+# ── User vocabulary (generated during install; hotwords.txt.example is tracked) ─
+hotwords.txt
+
 # ── IDE / editor ──────────────────────────────────────────────────────────────
 .vscode/
 .idea/

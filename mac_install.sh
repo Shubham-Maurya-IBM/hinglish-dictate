@@ -211,6 +211,15 @@ for f in daemon.py cleanup.py indicator.py; do
 done
 success "Source files installed"
 
+# ── hotwords.txt: create only if not already there (preserve user edits on reinstall)
+HOTWORDS_FILE="$INSTALL_DIR/hotwords.txt"
+if [[ ! -f "$HOTWORDS_FILE" ]]; then
+    [[ -f "$REPO_DIR/hotwords.txt.example" ]] && cp "$REPO_DIR/hotwords.txt.example" "$HOTWORDS_FILE"
+    info "Created hotwords.txt (vocabulary hints for proper nouns and brand names)"
+else
+    info "hotwords.txt already exists — keeping your customisations"
+fi
+
 # =============================================================================
 # 6. CONFIGURE HOTKEY + PASTE
 # =============================================================================
@@ -453,6 +462,9 @@ echo -e "  • Release ${BOLD}${HOTKEY_DISPLAY}${RESET} to transcribe and paste 
 echo -e "  • Text also copied to clipboard — paste anywhere with Cmd+V"
 echo
 echo -e "  ${BOLD}Config file:${RESET}  $CONFIG_FILE"
+echo -e "  ${BOLD}Vocabulary:${RESET}   $INSTALL_DIR/hotwords.txt"
+echo -e "              Add names, brand names, tool names that get mis-heard."
+echo -e "              Edit and save — reloads automatically, no restart needed."
 echo -e "  ${BOLD}Logs:${RESET}         tail -f $INSTALL_DIR/daemon.log"
 echo -e "  ${BOLD}Restart daemon:${RESET} launchctl stop $PLIST_LABEL && launchctl start $PLIST_LABEL"
 echo -e "  ${BOLD}Reload hotkey:${RESET}  skhd --reload"

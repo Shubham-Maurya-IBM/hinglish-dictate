@@ -288,13 +288,22 @@ step "Installing source files"
 
 mkdir -p "$INSTALL_DIR"
 
-for f in daemon.py cleanup.py indicator.py; do
+for f in daemon.py cleanup.py indicator.py hotwords.txt; do
     if [[ -f "$REPO_DIR/$f" ]]; then
         cp "$REPO_DIR/$f" "$INSTALL_DIR/$f"
         info "Installed $f"
     fi
 done
 success "Source files installed"
+
+# ── hotwords.txt: create only if not already there (preserve user edits on reinstall)
+HOTWORDS_FILE="$INSTALL_DIR/hotwords.txt"
+if [[ ! -f "$HOTWORDS_FILE" ]]; then
+    cp "$REPO_DIR/hotwords.txt.example" "$HOTWORDS_FILE"
+    info "Created hotwords.txt (vocabulary hints for proper nouns and brand names)"
+else
+    info "hotwords.txt already exists — keeping your customisations"
+fi
 
 # =============================================================================
 # 7. CONFIGURE HOTKEY + PASTE
@@ -483,6 +492,9 @@ echo -e "  • Release ${BOLD}${HOTKEY}${RESET} to transcribe and paste"
 echo -e "  • Text appears in whatever window is focused"
 echo
 echo -e "  ${BOLD}Config file:${RESET}  $CONFIG_FILE"
+echo -e "  ${BOLD}Vocabulary:${RESET}   $INSTALL_DIR/hotwords.txt"
+echo -e "              Add names, brand names, tool names that get mis-heard."
+echo -e "              Edit and save — reloads automatically, no restart needed."
 echo -e "  ${BOLD}Logs:${RESET}         journalctl --user -u hinglish-dictate.service -f"
 echo -e "  ${BOLD}Restart:${RESET}      systemctl --user restart hinglish-dictate"
 echo
