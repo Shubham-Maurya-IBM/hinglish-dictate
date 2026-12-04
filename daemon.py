@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-Hinglish dictation daemon — v7
+Hinglish dictation daemon — v8
 
-Speed    : ~300 ms inference (transformers fp16 + SDPA, Apex model on GPU)
-Model    : Oriserve/Whisper-Hindi2Hinglish-Apex (1.5 GB fp16 on GPU)
-Cleanup  : Qwen2.5-1.5B-Instruct (GPU, Hinglish-aware) → S1-mini fallback → rule-based
-Paragraphs: silence gaps ≥ 1.5s in Whisper timestamps → automatic \\n\\n breaks
+Speed    : ~300 ms inference (faster-whisper int8_float16, Apex model on GPU)
+RAM      : ~350 MB (CUDA driver + Python only; no CPU weight copy)
+VRAM     : ~800 MB (int8_float16 quantization)
+Model    : Oriserve/Whisper-Hindi2Hinglish-Apex (CTranslate2 int8_float16)
+Cleanup  : Qwen2.5-1.5B-Instruct (GPU, Hinglish-aware) → Cleanup LLM fallback → rule-based
+Paragraphs: silence gaps ≥ 1.5s in Whisper word timestamps → automatic \\n\\n breaks
 Privacy  : 100% local. Audio in RAM-backed /tmp/opencode, deleted before inference.
 Paste    : wl-copy to clipboard + Ctrl+Shift+V to paste in active window.
 
@@ -37,9 +39,9 @@ if not os.environ.get("YDOTOOL_SOCKET"):
         os.environ["YDOTOOL_SOCKET"] = _candidate
 logging.getLogger("kernels").setLevel(logging.ERROR)
 
-import soxr, soundfile as sf, numpy as np, torch
+import soxr, soundfile as sf, numpy as np
 from pathlib import Path
-from transformers import WhisperProcessor, WhisperForConditionalGeneration
+from faster_whisper import WhisperModel
 
 # ── config file ───────────────────────────────────────────────────────────────
 _CONFIG_FILE = Path(__file__).parent / "config.toml"
@@ -148,33 +150,31 @@ def emit_state(new_state: str):
         log.debug(f"dbus-send: {e}")
 
 # ── model load ────────────────────────────────────────────────────────────────
+CT2_MODEL_DIR = Path(__file__).parent / "models" / "apex-ct2"
+MODEL_DIR     = Path(__file__).parent / "models" / "apex"
 log.info("Loading Apex model …")
 t0 = time.time()
-proc_  = WhisperProcessor.from_pretrained(MODEL_DIR)
-model_ = WhisperForConditionalGeneration.from_pretrained(
-    MODEL_DIR, dtype=torch.float16, device_map="cuda",
-    attn_implementation="sdpa",
+model_ = WhisperModel(
+    str(CT2_MODEL_DIR),
+    device="cuda",
+    compute_type="int8_float16",
+    cpu_threads=4,
+    num_workers=1,
 )
-model_.eval()
-# Fix generation_config to avoid per-call deprecation overhead
-model_.generation_config.max_length = None
-_suppress        = model_.generation_config.suppress_tokens
-_begin_suppress  = model_.generation_config.begin_suppress_tokens
-log.info(f"Apex ready in {time.time()-t0:.1f}s  ({torch.cuda.memory_allocated()/1024**3:.2f} GB VRAM)")
+log.info(f"Apex ready in {time.time()-t0:.1f}s")
 
 # ── hotwords (vocabulary hints) ───────────────────────────────────────────────
 _HOTWORDS_FILE = Path(__file__).parent / "hotwords.txt"
-_prompt_ids    = None   # pre-encoded prompt tensor, or None if no hotwords
+_initial_prompt = None   # hotwords as plain string, or None
 
 def _load_hotwords():
     """
-    Read hotwords.txt, encode as a Whisper prompt, and cache as a GPU tensor.
+    Read hotwords.txt and build an initial_prompt string for faster-whisper.
     Called once at startup and whenever the file changes (auto-reload).
-    Returns the prompt token tensor or None if file missing / empty.
     """
-    global _prompt_ids
+    global _initial_prompt
     if not _HOTWORDS_FILE.exists():
-        _prompt_ids = None
+        _initial_prompt = None
         return
     words = []
     with open(_HOTWORDS_FILE) as f:
@@ -183,16 +183,10 @@ def _load_hotwords():
             if line:
                 words.append(line)
     if not words:
-        _prompt_ids = None
+        _initial_prompt = None
         return
-    prompt_text = ", ".join(words)
-    try:
-        ids = proc_.get_prompt_ids(prompt_text, return_tensors="pt")
-        _prompt_ids = ids.to("cuda")
-        log.info(f"Hotwords loaded: {len(words)} entries ({ids.shape[0]} tokens) → prompt bias active")
-    except Exception as e:
-        log.warning(f"Hotwords: could not encode ({e}), running without prompt bias")
-        _prompt_ids = None
+    _initial_prompt = ", ".join(words)
+    log.info(f"Hotwords loaded: {len(words)} entries → prompt bias active")
 
 _load_hotwords()
 
@@ -238,7 +232,7 @@ def _warmup_cleanup():
     try:
         mod = _get_cleanup()
         mod._load_llm()
-        log.info("S1 Mini pre-warmed")
+        log.info("Cleanup LLM pre-warmed")
     except Exception as e:
         log.warning(f"S1 Mini warmup failed: {e}")
 
@@ -420,116 +414,49 @@ def stop_and_transcribe():
             audio = soxr.resample(audio.astype(np.float32), sr, SAMPLE_RATE)
 
         # ── Transcribe locally on GPU ─────────────────────────────────────────
-        # Whisper's context window is 448 tokens total (max_target_positions).
-        # prompt_ids consume some of that budget, so cap max_new_tokens accordingly.
-        WHISPER_MAX_TOKENS = 448
-        RESERVED_FOR_SPECIAL = 4   # language/task/timestamp tokens
-        prompt_len = int(_prompt_ids.shape[0]) if _prompt_ids is not None else 0
-        _max_new_tokens = WHISPER_MAX_TOKENS - prompt_len - RESERVED_FOR_SPECIAL
-
-        CHUNK_S      = 28
-        CHUNK_SAMP   = CHUNK_S * SAMPLE_RATE
-        OVERLAP_S    = 1
-        OVERLAP_SAMP = OVERLAP_S * SAMPLE_RATE
-
-        # Silence gap → paragraph break detection.
-        # With return_timestamps="word", model_.generate() returns token IDs that
-        # include special timestamp tokens (e.g. <|0.00|>). We decode with
-        # skip_special_tokens=False, extract (text, end_time) pairs, then insert
-        # \n\n wherever consecutive words have a gap ≥ PARA_SILENCE_S.
         PARA_SILENCE_S = 1.5   # seconds of silence → new paragraph
 
-        def _decode_with_paragraphs(out_ids, chunk_offset_s: float = 0.0) -> tuple:
-            """Return (text_with_paragraphs, last_end_time).
+        t0 = time.perf_counter()
+        # faster-whisper returns a generator of segments with word-level timestamps.
+        # Collect all words, then build paragraph-broken text from silence gaps.
+        fw_segments, _ = model_.transcribe(
+            audio,
+            language="hi",
+            task="transcribe",
+            word_timestamps=True,
+            initial_prompt=_initial_prompt,
+            beam_size=5,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+        )
 
-            Parses timestamp tokens from Whisper output to find silence gaps.
-            Falls back to plain text if no timestamps are found.
-            """
-            import re as _re
-            tokens = proc_.batch_decode(out_ids, skip_special_tokens=False)[0]
-            # Extract (<|T.TT|> word) pairs — Whisper emits end-timestamps
-            ts_pattern = _re.compile(r'<\|(\d+\.\d+)\|>(.*?)(?=<\||\Z)', _re.DOTALL)
-            matches = ts_pattern.findall(tokens)
+        words = []  # list of (end_time, word_text)
+        for seg in fw_segments:
+            if seg.words:
+                for w in seg.words:
+                    words.append((w.end, w.word.strip()))
+            elif seg.text.strip():
+                # fallback: segment without word timestamps
+                words.append((seg.end, seg.text.strip()))
 
-            if not matches:
-                # No timestamps — just strip specials and return plain text
-                plain = proc_.batch_decode(out_ids, skip_special_tokens=True)[0].strip()
-                return plain, None
-
-            segments = []          # list of (end_time_abs, word_text)
-            for ts_str, word in matches:
-                t_abs = float(ts_str) + chunk_offset_s
-                word  = word.strip()
-                if word:
-                    segments.append((t_abs, word))
-
-            if not segments:
-                plain = proc_.batch_decode(out_ids, skip_special_tokens=True)[0].strip()
-                return plain, None
-
-            # Build paragraph-broken text
-            parts_p  = []
+        if words:
+            # Build paragraph-broken text from silence gaps between words
+            parts_p = []
             cur_words = []
-            prev_end  = None
-            for end_t, word in segments:
-                if prev_end is not None and (end_t - prev_end) >= PARA_SILENCE_S:
-                    if cur_words:
-                        parts_p.append(" ".join(cur_words))
-                    cur_words = []
-                cur_words.append(word)
-                prev_end = end_t
+            prev_end = None
+            for end_t, word in words:
+                if word:
+                    if prev_end is not None and (end_t - prev_end) >= PARA_SILENCE_S:
+                        if cur_words:
+                            parts_p.append(" ".join(cur_words))
+                        cur_words = []
+                    cur_words.append(word)
+                    prev_end = end_t
             if cur_words:
                 parts_p.append(" ".join(cur_words))
-
-            last_t = segments[-1][0]
-            return "\n\n".join(p for p in parts_p if p), last_t
-
-        t0 = time.perf_counter()
-        if len(audio) <= CHUNK_SAMP + OVERLAP_SAMP:
-            # Short clip — single inference with timestamps
-            feats = proc_(audio, sampling_rate=SAMPLE_RATE,
-                          return_tensors="pt").input_features.to("cuda", torch.float16)
-            with torch.no_grad():
-                out = model_.generate(
-                    feats, language=LANG, task=TASK,
-                    max_new_tokens=_max_new_tokens,
-                    suppress_tokens=_suppress,
-                    begin_suppress_tokens=_begin_suppress,
-                    prompt_ids=_prompt_ids,
-                    return_timestamps=True,
-                )
-            raw, _ = _decode_with_paragraphs(out)
+            raw = "\n\n".join(p for p in parts_p if p)
         else:
-            # Long clip — chunk, detect paragraph breaks across chunks
-            parts = []
-            pos   = 0
-            chunk_idx = 0
-            while pos < len(audio):
-                chunk        = audio[pos : pos + CHUNK_SAMP]
-                chunk_offset = pos / SAMPLE_RATE   # absolute seconds offset
-                feats = proc_(chunk, sampling_rate=SAMPLE_RATE,
-                              return_tensors="pt").input_features.to("cuda", torch.float16)
-                with torch.no_grad():
-                    out = model_.generate(
-                        feats, language=LANG, task=TASK,
-                        max_new_tokens=_max_new_tokens,
-                        suppress_tokens=_suppress,
-                        begin_suppress_tokens=_begin_suppress,
-                        prompt_ids=_prompt_ids,
-                        return_timestamps=True,
-                    )
-                chunk_text, _ = _decode_with_paragraphs(out, chunk_offset)
-                if chunk_text:
-                    parts.append(chunk_text)
-                pos += CHUNK_SAMP - OVERLAP_SAMP
-                chunk_idx += 1
-
-            # Join chunks: within-chunk paragraph breaks preserved;
-            # between chunks join with space (overlap handles boundary words)
-            raw = " ".join(p for p in parts if p)
-            # Normalise any triple+ newlines that could appear at chunk seams
-            import re as _re2
-            raw = _re2.sub(r'\n{3,}', '\n\n', raw)
+            raw = ""
 
         t_infer = time.perf_counter()
         log.info(f"Raw ({t_infer-t0:.2f}s): {raw!r}")

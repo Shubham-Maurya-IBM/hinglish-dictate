@@ -46,3 +46,4 @@ hotwords.txt
 
 # ── detect-secrets ────────────────────────────────────────────────────────────
 # .secrets.baseline IS committed — it's the audit record, not a secret itself
+models/apex-ct2/
