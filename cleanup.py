@@ -222,21 +222,37 @@ def _load_llm():
         return _llm, _llm_mode
 
 
+_LLM_TIMEOUT = 5.0   # seconds — fall back to rules if LLM takes longer
+
+
 def _english_llm(text: str) -> "str | None":
     llm, mode = _load_llm()
     if llm is None:
         return None
 
-    with _llm_lock:
+    # Run LLM in a thread with a timeout so a slow inference never blocks paste.
+    # _llm_lock serialises calls so the model doesn't get concurrent requests.
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as _TE
+
+    def _call():
+        with _llm_lock:
+            try:
+                if mode == "qwen":
+                    return _run_qwen(llm, text)
+                elif mode == "s1mini":
+                    return _run_s1mini(llm, text)
+                else:
+                    return _run_generic(llm, text)
+            except Exception as e:
+                log.warning(f"Cleanup LLM inference failed: {e}")
+                return None
+
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        fut = ex.submit(_call)
         try:
-            if mode == "qwen":
-                return _run_qwen(llm, text)
-            elif mode == "s1mini":
-                return _run_s1mini(llm, text)
-            else:
-                return _run_generic(llm, text)
-        except Exception as e:
-            log.warning(f"Cleanup LLM inference failed: {e}")
+            return fut.result(timeout=_LLM_TIMEOUT)
+        except _TE:
+            log.warning(f"Cleanup LLM timed out after {_LLM_TIMEOUT}s — using rules")
             return None
 
 

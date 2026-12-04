@@ -321,6 +321,43 @@ def start_ptt_watchers():
     log.info("PTT: scanner started (hold F10 to record, release to transcribe)")
 
 
+def _get_mpris_players() -> list:
+    """Return list of active MPRIS player bus names."""
+    try:
+        out = subprocess.check_output(
+            ["dbus-send", "--print-reply", "--session",
+             "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus",
+             "org.freedesktop.DBus.ListNames"],
+            stderr=subprocess.DEVNULL, timeout=1
+        ).decode()
+        return [w.strip().strip('"')
+                for w in out.split()
+                if w.strip('"').startswith("org.mpris.MediaPlayer2.")]
+    except Exception:
+        return []
+
+
+def _mpris_send(player: str, method: str):
+    subprocess.run(
+        ["dbus-send", "--session", f"--dest={player}",
+         "/org/mpris/MediaPlayer2",
+         f"org.mpris.MediaPlayer2.Player.{method}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1
+    )
+
+
+def _media_pause():
+    """Pause all active MPRIS media players (Brave, Spotify, etc.)."""
+    for player in _get_mpris_players():
+        _mpris_send(player, "Pause")
+
+
+def _media_resume():
+    """Resume all MPRIS media players paused by _media_pause()."""
+    for player in _get_mpris_players():
+        _mpris_send(player, "Play")
+
+
 def start_recording():
     global state, rec_proc, rec_path, rec_start_time
     with state_lock:
@@ -338,6 +375,7 @@ def start_recording():
         )
         state = "RECORDING"
         log.info(f"Recording → {path}")
+    _media_pause()          # pause media so mic doesn't pick up speakers
     emit_state("RECORDING")
 
 
@@ -534,11 +572,14 @@ def stop_and_transcribe():
                     subprocess.run(["ydotool", "key", "--key-delay=50"] + args,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     time.sleep(0.05)              # small gap between chords
+            _media_resume()   # resume media that was paused on PTT press
         else:
             log.info("Nothing heard")
+            _media_resume()   # resume even if nothing was transcribed
 
     except Exception:
         log.exception("Transcription error")
+        _media_resume()   # always resume on error
     finally:
         if path:
             try:
@@ -565,6 +606,7 @@ def cancel_recording():
         os.unlink(path)
     except OSError:
         pass
+    _media_resume()   # resume on cancel
     emit_state("IDLE")
     log.info("Cancelled")
 
