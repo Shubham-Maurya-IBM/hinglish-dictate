@@ -37,16 +37,21 @@ _SYMBOL_MAP = [
     # Currency
     (re.compile(r'\b(dollar|dollars)\s+(\d)', re.IGNORECASE), r'$\2'),
     (re.compile(r'\b(\d+)\s+(dollar|dollars)\b', re.IGNORECASE), r'$\1'),
+    (re.compile(r'\bdollar(?=\s+(?:in\s+a\s+word|as\s+a\s+word|symbol|sign|the\s+symbol|the\s+sign))', re.IGNORECASE), r'$'),
     (re.compile(r'\b(rupee|rupees)\s+(\d)', re.IGNORECASE), r'₹\2'),
     (re.compile(r'\b(\d+)\s+(rupee|rupees)\b', re.IGNORECASE), r'₹\1'),
+    (re.compile(r'\brupees?(?=\s+(?:in\s+a\s+word|as\s+a\s+word|symbol|sign|the\s+symbol|the\s+sign))', re.IGNORECASE), r'₹'),
     (re.compile(r'\b(euro|euros)\s+(\d)', re.IGNORECASE), r'€\2'),
     (re.compile(r'\b(\d+)\s+(euro|euros)\b', re.IGNORECASE), r'€\1'),
     (re.compile(r'\b(pound|pounds)\s+(\d)', re.IGNORECASE), r'£\2'),
     (re.compile(r'\b(\d+)\s+(pound|pounds)\b', re.IGNORECASE), r'£\1'),
     # Percent
     (re.compile(r'\b(\d+)\s+percent\b', re.IGNORECASE), r'\1%'),
+    # "percent in a word" / "percent symbol" → % (qualifier stripped later)
+    (re.compile(r'\bpercent(?=\s+(?:in\s+a\s+word|as\s+a\s+word|symbol|sign|the\s+symbol|the\s+sign))', re.IGNORECASE), r'%'),
     # Hash / pound sign
     (re.compile(r'\bhash\s*tag\s+(\w)', re.IGNORECASE), r'#\1'),
+    (re.compile(r'\bhash\s+sign\b|\bhash\s+symbol\b|\bhash\b(?=\s+(?:the\s+)?symbol|\s+sign)', re.IGNORECASE), r'#'),
     (re.compile(r'\bhash\s+(\w)', re.IGNORECASE), r'#\1'),
     # Ampersand
     (re.compile(r'\band\s+sign\b|\bampersand\b', re.IGNORECASE), r'&'),
@@ -86,10 +91,22 @@ _SYMBOL_MAP = [
 ]
 
 
+# Verbal qualifier phrases that follow a symbol name when the speaker is explicitly
+# invoking the symbol character. These are stripped after symbol conversion.
+# e.g. "at the rate in a word" → "@" (not "@  in a word")
+_SYMBOL_QUALIFIERS = re.compile(
+    r'\s+(?:in\s+a\s+word|as\s+a\s+word|the\s+symbol|the\s+sign|sign|symbol)',
+    re.IGNORECASE
+)
+
+
 def _apply_symbols(text: str) -> str:
     """Convert spoken symbol phrases to characters. Runs on all transcripts."""
     for pattern, replacement in _SYMBOL_MAP:
         text = pattern.sub(replacement, text)
+    # Strip verbal qualifiers that follow a symbol
+    # e.g. "@ in a word" → "@",  "80% the symbol" → "80%"
+    text = _SYMBOL_QUALIFIERS.sub('', text)
     return text
 
 # ── Hinglish / mixed-language detection ───────────────────────────────────────
