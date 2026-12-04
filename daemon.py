@@ -252,71 +252,86 @@ except Exception as e:
     PTT_KEY = 68   # fallback to F10
     log.warning(f"Could not resolve hotkey ({e}), falling back to KEY_F10")
 
-def _watch_keyboard(device_path: str):
+def _watch_device(dev, device_path: str):
     """
-    Watch one keyboard device for the configured PTT key down/up.
+    Watch an already-open input device for the configured PTT key down/up.
     Does NOT grab exclusively — the key still reaches the compositor normally.
-    Auto-retries on disconnect (Bluetooth keyboards come and go).
+    Returns when the device disappears; the scanner re-arms the new path.
     """
-    import evdev
     from evdev import ecodes
-    while True:
+    try:
+        log.info(f"PTT: watching {device_path} ({dev.name})")
+        for event in dev.read_loop():
+            if event.type != ecodes.EV_KEY:
+                continue
+            if event.code != PTT_KEY:
+                continue
+            if event.value == 1:       # key-down → start recording
+                threading.Thread(target=start_recording, daemon=True).start()
+            elif event.value == 0:     # key-up → stop and transcribe
+                threading.Thread(target=stop_and_transcribe, daemon=True).start()
+            # value == 2 is key-repeat — ignore
+    except PermissionError:
+        log.warning(f"PTT: no permission for {device_path} — user must be in 'input' group")
+    except (OSError, IOError) as e:
+        log.debug(f"PTT: {device_path} disconnected ({e})")
+    except Exception as e:
+        log.warning(f"PTT: watcher for {device_path} error: {e}")
+    finally:
         try:
-            dev = evdev.InputDevice(device_path)
-            log.info(f"PTT: watching {device_path} ({dev.name})")
-            for event in dev.read_loop():
-                if event.type != ecodes.EV_KEY:
-                    continue
-                if event.code != PTT_KEY:
-                    continue
-                if event.value == 1:       # key-down → start recording
-                    threading.Thread(target=start_recording, daemon=True).start()
-                elif event.value == 0:     # key-up → stop and transcribe
-                    threading.Thread(target=stop_and_transcribe, daemon=True).start()
-                # value == 2 is key-repeat — ignore
-        except PermissionError:
-            log.warning(f"PTT: no permission for {device_path} — user must be in 'input' group")
-            return   # permanent error, don't retry
-        except FileNotFoundError:
-            # Device removed (Bluetooth disconnect) — wait and retry
-            log.debug(f"PTT: {device_path} not found, waiting for reconnect …")
-            time.sleep(2)
-        except OSError as e:
-            # e.g. Errno 19 (No such device) on disconnect
-            log.debug(f"PTT: {device_path} disconnected ({e}), retrying in 2s …")
-            time.sleep(2)
-        except Exception as e:
-            log.warning(f"PTT: watcher for {device_path} error: {e}, retrying in 5s …")
-            time.sleep(5)
+            dev.close()
+        except Exception:
+            pass
+
 
 def _ptt_scanner():
     """
-    Continuously scan for keyboards with the PTT key and start a watcher for each.
-    Re-scans every 5 s so newly connected keyboards (Bluetooth) are picked up.
+    Continuously scan for keyboards with the PTT key and start one watcher per device.
+    Re-scans every 5 s so newly connected keyboards (Bluetooth, re-pairing) are picked
+    up and dead watchers are re-armed.
     """
     import evdev
     from evdev import ecodes
-    watched = set()
+    watched = {}   # path -> thread
+
     while True:
         try:
-            for path in evdev.list_devices():
+            paths = set(evdev.list_devices())
+
+            # Drop watchers whose device vanished or whose thread already exited
+            for p in list(watched):
+                if p not in paths or not watched[p].is_alive():
+                    watched.pop(p, None)
+
+            for path in paths:
                 if path in watched:
                     continue
+                dev = None
                 try:
                     dev = evdev.InputDevice(path)
                     caps = dev.capabilities()
                     if ecodes.EV_KEY not in caps or PTT_KEY not in caps[ecodes.EV_KEY]:
+                        dev.close()
                         continue
                     if any(x in dev.name.lower() for x in ("ydotoold", "virtual")):
+                        dev.close()
                         continue
-                    watched.add(path)
-                    t = threading.Thread(target=_watch_keyboard, args=(path,), daemon=True)
+                    t = threading.Thread(target=_watch_device, args=(dev, path), daemon=True)
+                    watched[path] = t
                     t.start()
-                except Exception:
-                    pass
+                    dev = None   # ownership passed to the watcher thread
+                except Exception as e:
+                    log.debug(f"PTT: cannot watch {path}: {e}")
+                finally:
+                    if dev is not None:
+                        try:
+                            dev.close()
+                        except Exception:
+                            pass
         except Exception as e:
             log.debug(f"PTT scanner error: {e}")
         time.sleep(5)
+
 
 def start_ptt_watchers():
     """Start the PTT keyboard scanner in a background thread."""
