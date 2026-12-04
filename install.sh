@@ -26,6 +26,22 @@
 
 set -euo pipefail
 
+# ── detect OS and hand off to platform installer ──────────────────────────────
+OS=$(uname -s)
+case "$OS" in
+    Darwin)
+        echo "macOS detected — running mac_install.sh"
+        exec "$(dirname "${BASH_SOURCE[0]}")/mac_install.sh" "$@"
+        ;;
+    Linux)
+        : # continue below
+        ;;
+    *)
+        echo "Unsupported OS: $OS" >&2
+        exit 1
+        ;;
+esac
+
 # ── colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'; YELLOW='\033[1;33m'; GREEN='\033[0;32m'
 CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'

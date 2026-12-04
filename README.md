@@ -20,15 +20,19 @@ Hold a key → speak → release → transcribed Hinglish appears in whatever wi
 
 ---
 
-## Requirements
+## Platform support
 
-| Requirement | Notes |
-|---|---|
-| Linux, Wayland session | Tested on Fedora 45 / GNOME 51 |
-| NVIDIA GPU, 4+ GB VRAM | RTX A1000 6 GB tested; CPU-only mode is possible but slow |
-| PipeWire audio | Standard on Fedora 35+, Ubuntu 22.10+ |
-| Python 3.12 | Installer handles this |
-| User in `input` group | Required for push-to-talk keyboard reading |
+| Feature | Linux (Wayland) | macOS 13+ |
+|---|---|---|
+| Push-to-talk hotkey | evdev (`/dev/input/*`) | skhd (native C daemon) |
+| Audio capture | `pw-record` (PipeWire) | `rec` (SoX via Homebrew) |
+| Clipboard | `wl-copy` | `pbcopy` (built-in) |
+| Auto-paste | `ydotool` Ctrl+Shift+V or Ctrl+V | `osascript` Cmd+V |
+| Background service | systemd user service | launchd `~/Library/LaunchAgents/` |
+| GPU acceleration | CUDA (NVIDIA) | MPS (Apple Silicon) |
+| Visual indicator | GNOME Shell extension | — *(Menu Bar app: future)* |
+
+> **Why not `pynput` on macOS?** `pynput` crashes on macOS 14+ (Sonoma/Sequoia/Tahoe) because it fires Apple TSM calls off the main thread — a known unfixed bug. `skhd` is a native C daemon that avoids this entirely and only requires Accessibility permission (not Input Monitoring).
 
 ---
 
@@ -41,15 +45,19 @@ chmod +x install.sh
 ./install.sh
 ```
 
+`install.sh` auto-detects your OS and runs the right installer:
+- **Linux** → installs via `dnf`/`apt`, PipeWire, evdev, ydotool
+- **macOS** → installs via Homebrew, sox, skhd, osascript
+
 The installer will:
-1. Install system packages (`pw-record`, `wl-clipboard`, `ydotool`, `socat`, Python 3.12)
+1. Install system packages
 2. Create a Python 3.12 venv and install all Python packages
 3. Download the Whisper model (~1.6 GB) and S1-mini cleanup LLM (~462 MB) from HuggingFace
-4. **Ask you which key to use** for push-to-talk (default: F10)
-5. **Ask your paste preference** (terminal Ctrl+Shift+V vs app Ctrl+V)
-6. Install and start systemd user services
+4. **Ask you which key to use** for push-to-talk (default: Right Ctrl on macOS, F10 on Linux)
+5. **Ask your paste preference** (auto-paste vs clipboard only)
+6. Install and start the background service
 
-> **First login after install:** Log out and back in once so the `input` group takes effect.
+> **macOS only — first run:** Log out and back in after granting Accessibility permission for full functionality.
 
 ---
 
