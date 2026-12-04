@@ -19,6 +19,79 @@ from pathlib import Path
 
 log = logging.getLogger("hinglish.cleanup")
 
+# ── Spoken symbol → character conversion ──────────────────────────────────────
+# Applied to ALL transcripts (Hinglish and English) before any other processing.
+# Order matters — longer phrases first to avoid partial matches.
+_SYMBOL_MAP = [
+    # Email / URL patterns (handle as a unit first)
+    # "word at the rate word dot word" → "word@word.word"
+    (re.compile(
+        r'(\S+)\s+at\s+the\s+rate\s+(\S+)\s+dot\s+(\S+)',
+        re.IGNORECASE),
+     r'\1@\2.\3'),
+    # "at the rate" standalone → @
+    (re.compile(r'\bat\s+the\s+rate\b', re.IGNORECASE), r'@'),
+    # "dot com / dot in / dot org / dot net / dot co" in URL context
+    (re.compile(r'\bdot\s+(com|in|org|net|co|io|ai|gov|edu|uk|us)\b', re.IGNORECASE),
+     r'.\1'),
+    # Currency
+    (re.compile(r'\b(dollar|dollars)\s+(\d)', re.IGNORECASE), r'$\2'),
+    (re.compile(r'\b(\d+)\s+(dollar|dollars)\b', re.IGNORECASE), r'$\1'),
+    (re.compile(r'\b(rupee|rupees)\s+(\d)', re.IGNORECASE), r'₹\2'),
+    (re.compile(r'\b(\d+)\s+(rupee|rupees)\b', re.IGNORECASE), r'₹\1'),
+    (re.compile(r'\b(euro|euros)\s+(\d)', re.IGNORECASE), r'€\2'),
+    (re.compile(r'\b(\d+)\s+(euro|euros)\b', re.IGNORECASE), r'€\1'),
+    (re.compile(r'\b(pound|pounds)\s+(\d)', re.IGNORECASE), r'£\2'),
+    (re.compile(r'\b(\d+)\s+(pound|pounds)\b', re.IGNORECASE), r'£\1'),
+    # Percent
+    (re.compile(r'\b(\d+)\s+percent\b', re.IGNORECASE), r'\1%'),
+    # Hash / pound sign
+    (re.compile(r'\bhash\s*tag\s+(\w)', re.IGNORECASE), r'#\1'),
+    (re.compile(r'\bhash\s+(\w)', re.IGNORECASE), r'#\1'),
+    # Ampersand
+    (re.compile(r'\band\s+sign\b|\bampersand\b', re.IGNORECASE), r'&'),
+    # Asterisk / star
+    (re.compile(r'\basterisk\b|\bstar\s+sign\b', re.IGNORECASE), r'*'),
+    # Slash
+    (re.compile(r'\bforward\s+slash\b', re.IGNORECASE), r'/'),
+    (re.compile(r'\bback(?:ward)?\s+slash\b', re.IGNORECASE), r'\\'),
+    # Brackets / parentheses
+    (re.compile(r'\bopen\s+(?:round\s+)?bracket\b|\bopen\s+parenthes[ei]s\b', re.IGNORECASE), r'('),
+    (re.compile(r'\bclose\s+(?:round\s+)?bracket\b|\bclose\s+parenthes[ei]s\b', re.IGNORECASE), r')'),
+    (re.compile(r'\bopen\s+square\s+bracket\b', re.IGNORECASE), r'['),
+    (re.compile(r'\bclose\s+square\s+bracket\b', re.IGNORECASE), r']'),
+    (re.compile(r'\bopen\s+curly\s+(?:bracket|brace)\b', re.IGNORECASE), r'{'),
+    (re.compile(r'\bclose\s+curly\s+(?:bracket|brace)\b', re.IGNORECASE), r'}'),
+    # Comparison / maths
+    (re.compile(r'\bgreater\s+than\s+or\s+equal\s+to\b', re.IGNORECASE), r'>='),
+    (re.compile(r'\bless\s+than\s+or\s+equal\s+to\b', re.IGNORECASE), r'<='),
+    (re.compile(r'\bgreater\s+than\b', re.IGNORECASE), r'>'),
+    (re.compile(r'\bless\s+than\b', re.IGNORECASE), r'<'),
+    (re.compile(r'\bequals?\s+to\b|\bequal\s+sign\b', re.IGNORECASE), r'='),
+    (re.compile(r'\bplus\s+sign\b|\bplus\s+symbol\b', re.IGNORECASE), r'+'),
+    (re.compile(r'\bminus\s+sign\b|\bminus\s+symbol\b', re.IGNORECASE), r'-'),
+    # Punctuation spoken aloud
+    (re.compile(r'\bexclamation\s+mark\b|\bexclamation\s+point\b', re.IGNORECASE), r'!'),
+    (re.compile(r'\bquestion\s+mark\b', re.IGNORECASE), r'?'),
+    (re.compile(r'\bfull\s+stop\b|\bperiod\b(?!\s+of)', re.IGNORECASE), r'.'),
+    (re.compile(r'\bcomma\b(?!\s+separated)', re.IGNORECASE), r','),
+    (re.compile(r'\bcolon\b(?!\s+to)', re.IGNORECASE), r':'),
+    (re.compile(r'\bsemicolon\b', re.IGNORECASE), r';'),
+    (re.compile(r'\bhyphen\b|\bdash\b', re.IGNORECASE), r'-'),
+    (re.compile(r'\bunderscore\b', re.IGNORECASE), r'_'),
+    # Misc
+    (re.compile(r'\btilde\b', re.IGNORECASE), r'~'),
+    (re.compile(r'\bcaret\b|\bcircumflex\b', re.IGNORECASE), r'^'),
+    (re.compile(r'\bpipe\s+symbol\b|\bvertical\s+bar\b', re.IGNORECASE), r'|'),
+]
+
+
+def _apply_symbols(text: str) -> str:
+    """Convert spoken symbol phrases to characters. Runs on all transcripts."""
+    for pattern, replacement in _SYMBOL_MAP:
+        text = pattern.sub(replacement, text)
+    return text
+
 # ── Hinglish / mixed-language detection ───────────────────────────────────────
 _HINDI = re.compile(
     r'^('
@@ -445,6 +518,10 @@ def clean(text: str, force_english: bool = False) -> str:
     """
     if not text or not text.strip():
         return text
+
+    # Step 0: spoken symbols → characters (at the rate → @, dot com → .com, etc.)
+    # Applied universally before language detection so it works for Hinglish too.
+    text = _apply_symbols(text)
 
     # If the text has paragraph breaks (from silence gap detection), process
     # the whole text as one unit through the LLM (it handles multi-paragraph
