@@ -21,10 +21,10 @@
 # Key to hold for push-to-talk recording.
 # Use the KEY_* name from Linux evdev, or a plain integer keycode.
 # Common choices:
-#   KEY_F10       — F10 (default)
+#   KEY_RIGHTCTRL — Right Ctrl (default; does not clash with editor shortcuts)
+#   KEY_F10       — F10 (clashes with Neovim's default DAP step-over)
 #   KEY_F9        — F9
 #   KEY_F8        — F8
-#   KEY_RIGHTCTRL — Right Ctrl (great for push-to-talk)
 #   KEY_CAPSLOCK  — Caps Lock (repurpose it)
 #   KEY_GRAVE     — backtick / tilde key
 #
@@ -32,7 +32,7 @@
 #   python3 -c "from evdev import ecodes; print(ecodes.ecodes.get('KEY_F10'))"
 # Or record a keypress:
 #   sudo evtest /dev/input/event3
-key = "KEY_F10"
+key = "KEY_RIGHTCTRL"
 
 
 [paste]

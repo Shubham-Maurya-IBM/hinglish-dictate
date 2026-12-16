@@ -59,7 +59,7 @@ The installer will:
 2. Create a Python 3.12 venv and install all Python packages
 3. Download the Whisper model from HuggingFace
 4. **Ask which languages to support** — Hindi/Hinglish only (default), Hindi + English (both), or English only
-5. **Ask you which key to use** for push-to-talk (F10 default — leaves F9 free for Superwhisper)
+5. **Ask you which key to use** for push-to-talk (Right Ctrl default — avoids clashing with Superwhisper's F9 and Neovim's F10 DAP step-over)
 6. **Ask your paste preference** (Ctrl+V for most apps; Ctrl+Shift+V for terminals)
 7. Create `hotwords.txt` with example vocabulary hints
 8. Install and start the background service
@@ -106,7 +106,7 @@ After install, edit `~/.local/share/hinglish-dictate/config.toml`:
 
 ```toml
 [hotkey]
-key = "KEY_F10"           # KEY_F9, KEY_RIGHTCTRL, KEY_CAPSLOCK, etc.
+key = "KEY_RIGHTCTRL"     # KEY_F10, KEY_F9, KEY_CAPSLOCK, etc.
 
 [paste]
 method = "clipboard_paste"    # or "clipboard_only"
@@ -307,7 +307,7 @@ Log out and back in once. GNOME Shell extensions require a session restart to ac
 ## Architecture
 
 ```
-F10 held down
+PTT key held down (Right Ctrl by default)
      │
      ▼
 evdev (read /dev/input/*)  ──→  media pause (gdbus MPRIS)
@@ -315,7 +315,7 @@ evdev (read /dev/input/*)  ──→  media pause (gdbus MPRIS)
                                      │
                                 pw-record (PipeWire)
                                      │ audio to RAM temp file
-F10 released                          │
+PTT key released                      │
      │                               │
      ▼                               ▼
 stop_and_transcribe() ◄────── wav bytes in memory

@@ -305,7 +305,7 @@ info "Paste method: $PASTE_METHOD"
 # Write config.toml
 if [[ -f "$REPO_DIR/config.toml.example" ]]; then
     sed \
-        -e "s|key = \"KEY_F10\"|key = \"$HOTKEY\"|" \
+        -e "s|key = \"KEY_RIGHTCTRL\"|key = \"$HOTKEY\"|" \
         -e "s|paste_keys = \"ctrl_shift_v\"|paste_keys = \"cmd_v\"|" \
         -e "s|method = \"clipboard_paste\"|method = \"$PASTE_METHOD\"|" \
         "$REPO_DIR/config.toml.example" > "$CONFIG_FILE"

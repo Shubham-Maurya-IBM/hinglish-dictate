@@ -11,7 +11,7 @@ Paragraphs: silence gaps ≥ 1.5s in Whisper word timestamps → automatic \\n\\
 Privacy  : 100% local. Audio in RAM-backed /tmp/opencode, deleted before inference.
 Paste    : wl-copy to clipboard + Ctrl+Shift+V to paste in active window.
 
-Push-to-talk: hold the configured hotkey (default F10) → recording starts;
+Push-to-talk: hold the configured hotkey (default Right Ctrl) → recording starts;
 release it → transcribe.
   Reads /dev/input directly via evdev — works on Wayland, no GNOME shortcut needed.
   GNOME shortcut still exists as backup (sends RECORD/STOP via socket).
@@ -50,7 +50,7 @@ _CONFIG_FILE = Path(__file__).parent / "config.toml"
 def _load_config():
     """Load config.toml; return dict with defaults for any missing keys."""
     cfg = {
-        "hotkey":  {"key": "KEY_F10"},
+        "hotkey":  {"key": "KEY_RIGHTCTRL"},
         "paste":   {"method": "clipboard_paste", "paste_keys": "ctrl_shift_v", "paste_delay": 0.15},
         "audio":   {"sample_rate": 48000, "min_duration": 0.5},
         "stt":     {"language": "hi", "paragraphs": True},
@@ -390,8 +390,8 @@ try:
     PTT_KEY = _resolve_key(CFG["hotkey"]["key"])
     log.info(f"PTT key: {CFG['hotkey']['key']} (keycode {PTT_KEY})")
 except Exception as e:
-    PTT_KEY = 68   # fallback to F10
-    log.warning(f"Could not resolve hotkey ({e}), falling back to KEY_F10")
+    PTT_KEY = 97   # fallback to Right Ctrl
+    log.warning(f"Could not resolve hotkey ({e}), falling back to KEY_RIGHTCTRL")
 
 def _watch_device(dev, device_path: str):
     """

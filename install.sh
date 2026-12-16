@@ -365,9 +365,9 @@ echo -e "${BOLD}  Choose your push-to-talk key${RESET}"
 echo "  This key starts recording when held and transcribes when released."
 echo
 echo "  Common choices:"
-echo "    1) F10          (default — leaves F9 free for Superwhisper)"
-echo "    2) F9           (only if you do not use Superwhisper)"
-echo "    3) Right Ctrl   (great for push-to-talk)"
+echo "    1) Right Ctrl   (default — no conflict with editor shortcuts)"
+echo "    2) F10          (clashes with Neovim's DAP step-over)"
+echo "    3) F9           (only if you do not use Superwhisper)"
 echo "    4) Caps Lock    (repurpose an unused key)"
 echo "    5) F8"
 echo "    6) Enter a custom KEY_* name or keycode"
@@ -377,9 +377,9 @@ read -r -p "  Your choice [1]: " key_choice
 key_choice="${key_choice:-1}"
 
 case "$key_choice" in
-    1|"")  HOTKEY="KEY_F10" ;;
-    2)     HOTKEY="KEY_F9" ;;
-    3)     HOTKEY="KEY_RIGHTCTRL" ;;
+    1|"")  HOTKEY="KEY_RIGHTCTRL" ;;
+    2)     HOTKEY="KEY_F10" ;;
+    3)     HOTKEY="KEY_F9" ;;
     4)     HOTKEY="KEY_CAPSLOCK" ;;
     5)     HOTKEY="KEY_F8" ;;
     6)
@@ -388,7 +388,7 @@ case "$key_choice" in
         echo "  Full list: python3 -c \"from evdev import ecodes; print([k for k in dir(ecodes) if k.startswith('KEY_')])\""
         read -r -p "  Key: " HOTKEY
         ;;
-    *)     HOTKEY="KEY_F10" ;;
+    *)     HOTKEY="KEY_RIGHTCTRL" ;;
 esac
 info "Hotkey set to: $HOTKEY"
 
@@ -416,7 +416,7 @@ info "Paste method: $PASTE_METHOD / $PASTE_KEYS"
 # Write config.toml (from template, with user choices substituted)
 if [[ -f "$REPO_DIR/config.toml.example" ]]; then
     sed \
-        -e "s|key = \"KEY_F10\"|key = \"$HOTKEY\"|" \
+        -e "s|key = \"KEY_RIGHTCTRL\"|key = \"$HOTKEY\"|" \
         -e "s|paste_keys = \"ctrl_shift_v\"|paste_keys = \"$PASTE_KEYS\"|" \
         -e "s|method = \"clipboard_paste\"|method = \"$PASTE_METHOD\"|" \
         -e "s|language = \"hi\"|language = \"$STT_LANG\"|" \
